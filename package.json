@@ -1,0 +1,31 @@
+{
+  "name": "jarvis-air",
+  "version": "1.0.0",
+  "private": true,
+  "description": "JARVIS Air — control your computer with your hands through the camera.",
+  "scripts": {
+    "postinstall": "node scripts/setup-mediapipe.mjs",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types tests/*.test.ts",
+    "bench:smoothing": "node --experimental-strip-types scripts/bench-smoothing.ts",
+    "agent": "node agent/server.mjs",
+    "agent:install": "npm --prefix agent install"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "1.0.1",
+    "next": "16.3.5",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": { "node": ">=20.9" }
+}

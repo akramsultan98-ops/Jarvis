@@ -1,0 +1,17 @@
+node_modules
+.next
+.next-*
+out
+.vercel
+*.tsbuildinfo
+next-env.d.ts
+.env*.local
+public/mediapipe
+public/models/*.task
+agent/node_modules
+
+# Local secrets and reference files
+.env
+.env.*
+!.env.example
+reference/

@@ -1,0 +1,21 @@
+{
+  "name": "jarvis-air-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local companion for JARVIS Air: turns gesture actions from the browser into real cursor, scroll and desktop actions.",
+  "type": "module",
+  "bin": {
+    "jarvis-air-agent": "./server.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@nut-tree-fork/nut-js": "4.2.6",
+    "jarvis-air": "file:..",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
