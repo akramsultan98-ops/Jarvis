@@ -2,7 +2,7 @@
   "name": "jarvis-air",
   "version": "1.0.0",
   "private": true,
-  "description": "JARVIS Air — control your computer with your hands through the camera.",
+  "description": "JARVIS Air \u2014 control your computer with your hands through the camera.",
   "scripts": {
     "postinstall": "node scripts/setup-mediapipe.mjs",
     "dev": "next dev",
@@ -13,19 +13,26 @@
     "test": "node --test --experimental-strip-types tests/*.test.ts",
     "bench:smoothing": "node --experimental-strip-types scripts/bench-smoothing.ts",
     "agent": "node agent/server.mjs",
-    "agent:install": "npm --prefix agent install"
+    "agent:install": "npm --prefix agent install",
+    "eval:brain": "node --experimental-strip-types scripts/eval-brain.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "@mediapipe/tasks-vision": "1.0.1",
     "next": "16.3.5",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "three": "^0.187.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@types/three": "^0.187.0",
     "typescript": "^5.9.0"
   },
-  "engines": { "node": ">=20.9" }
+  "engines": {
+    "node": ">=20.9"
+  }
 }

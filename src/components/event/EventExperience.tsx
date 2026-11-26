@@ -751,7 +751,7 @@ export default function EventExperience() {
               <button className="ev-btn ev-btn-ghost" onClick={() => setOperatorOpen(true)}>
                 Operator panel
               </button>
-              <Link className="ev-btn ev-btn-ghost" href="/">
+              <Link className="ev-btn ev-btn-ghost" href="/air">
                 PC Control Mode
               </Link>
             </div>

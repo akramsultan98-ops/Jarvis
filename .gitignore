@@ -15,3 +15,6 @@ agent/node_modules
 .env.*
 !.env.example
 reference/
+
+# JARVIS brain data (memory, feedback) — personal, never commit
+.jarvis/

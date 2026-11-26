@@ -1,0 +1,718 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { BrainEvent, BrainStatus, ChatTurn, ConnectorInfo, CoreState, Stage } from "@/brain/types";
+import { createSSEParser } from "@/brain/client/sse";
+import { VoiceIO, speechSupported, type VoiceLang } from "@/brain/client/voice";
+import type { LabelPos, NeuralCore } from "@/brain/client/orb";
+import BinaryRain from "./BinaryRain";
+
+interface ToolTrace {
+  id: string;
+  name: string;
+  connector: string;
+  status: "start" | "done" | "error";
+  summary?: string;
+}
+
+interface Turn {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  thought: string;
+  tools: ToolTrace[];
+  actions: Array<{ url: string; label: string }>;
+  pending?: boolean;
+  mode?: "live" | "demo";
+  servedBy?: string;
+  rating?: "up" | "down";
+  learned?: boolean;
+}
+
+const STAGES: Array<{ id: Stage; label: string; hint: string }> = [
+  { id: "capture", label: "Capture", hint: "voice & text in" },
+  { id: "classify", label: "Classify", hint: "understand intent" },
+  { id: "route", label: "Route", hint: "pick connectors" },
+  { id: "process", label: "Process", hint: "tools run" },
+  { id: "respond", label: "Respond", hint: "speak & show" },
+  { id: "gate", label: "Human gate", hint: "you confirm actions" },
+];
+
+const KEY_STORE = "jarvis.accessKey";
+const PREF_STORE = "jarvis.prefs";
+const uid = () => Math.random().toString(36).slice(2, 10);
+const store = {
+  get: (k: string) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string, v: string) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* private mode */
+    }
+  },
+};
+
+function greeting(lang: VoiceLang, demo: boolean) {
+  const h = Number(new Date().toLocaleString("en-GB", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }));
+  if (lang.startsWith("ar")) return demo ? "مرحباً. النواة تعمل في وضع العرض التجريبي." : "مرحباً. كل الأنظمة تعمل. كيف أساعدك؟";
+  const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  return demo ? `${part}. Neural core online, in demo mode.` : `${part}. All systems online.`;
+}
+
+export default function BrainApp() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const labelsRef = useRef<HTMLDivElement>(null);
+  const coreRef = useRef<NeuralCore | null>(null);
+  const voiceRef = useRef<VoiceIO | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const turnsRef = useRef<Turn[]>([]);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+
+  const [phase, setPhase] = useState<"boot" | "ready" | "live">("boot");
+  const [bootLines, setBootLines] = useState<string[]>([]);
+  const [status, setStatus] = useState<BrainStatus | null>(null);
+  const [accessIssue, setAccessIssue] = useState<{ code: 401 | 403; message: string } | null>(null);
+  const [keyDraft, setKeyDraft] = useState("");
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [interim, setInterim] = useState("");
+  const [stage, setStage] = useState<Stage | null>(null);
+  const [stagesDone, setStagesDone] = useState<Set<Stage>>(new Set());
+  const [thought, setThought] = useState("");
+  const [input, setInput] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
+  const [mode, setMode] = useState<"wake" | "open">("wake");
+  const [lang, setLang] = useState<VoiceLang>("en-US");
+  const [muted, setMuted] = useState(false);
+  const [clock, setClock] = useState("");
+  const [showLog, setShowLog] = useState(false);
+  const [showSystems, setShowSystems] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memory, setMemory] = useState<{ items: Array<{ id: string; kind: string; text: string }>; tasks: Array<{ id: string; text: string; done: boolean }> } | null>(null);
+  const [glFailed, setGlFailed] = useState(false);
+  const [voiceOk, setVoiceOk] = useState(true);
+
+  turnsRef.current = turns;
+
+  const headers = useCallback((): HeadersInit => {
+    const k = store.get(KEY_STORE);
+    return { "content-type": "application/json", ...(k ? { "x-jarvis-key": k } : {}) };
+  }, []);
+
+  const flash = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 4200);
+  }, []);
+
+  // ── status ───────────────────────────────────────────────────────────────
+  const loadStatus = useCallback(async () => {
+    const res = await fetch("/api/brain/status", { headers: headers(), cache: "no-store" }).catch(() => null);
+    if (!res) return null;
+    if (res.status === 401 || res.status === 403) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      setAccessIssue({ code: res.status, message: body.error ?? "Access denied" });
+      return null;
+    }
+    setAccessIssue(null);
+    const s = (await res.json()) as BrainStatus;
+    setStatus(s);
+    coreRef.current?.setConnectors(s.connectors);
+    return s;
+  }, [headers]);
+
+  // ── boot: WebGL core + status + boot log ────────────────────────────────
+  useEffect(() => {
+    try {
+      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean };
+      if (p.mode) setMode(p.mode);
+      if (p.lang) setLang(p.lang);
+      if (p.muted) setMuted(true);
+    } catch {
+      /* ignore */
+    }
+    setVoiceOk(speechSupported());
+    let core: NeuralCore | null = null;
+    let cancelled = false;
+    (async () => {
+      const { NeuralCore, webglAvailable } = await import("@/brain/client/orb");
+      if (cancelled || !canvasRef.current) return;
+      if (!webglAvailable()) return setGlFailed(true);
+      try {
+        const low = window.innerWidth < 760 || (navigator.hardwareConcurrency ?? 8) <= 4;
+        core = new NeuralCore(canvasRef.current, { low, reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches });
+        coreRef.current = core;
+        core.onLabels(renderLabels);
+        core.start();
+      } catch {
+        setGlFailed(true);
+      }
+    })();
+
+    const lines: string[] = [];
+    const push = (l: string) => {
+      lines.push(l);
+      setBootLines([...lines]);
+    };
+    (async () => {
+      push("BOOT  neural lattice ............ online");
+      await new Promise((r) => setTimeout(r, 280));
+      const s = await loadStatus();
+      push(`LINK  reasoning core ............ ${s ? (s.mode === "live" ? s.model : "DEMO MODE") : "unreachable"}`);
+      await new Promise((r) => setTimeout(r, 220));
+      if (s) {
+        push(`MEM   cortex .................... ${s.memory.facts} memories · ${s.memory.corrections} corrections`);
+        await new Promise((r) => setTimeout(r, 200));
+        push(`NET   connectors ................ ${s.connectors.filter((c) => c.status === "online").length}/${s.connectors.length} online`);
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      push(`AUDIO voice I/O ................. ${speechSupported() ? "ready" : "text only (use Chrome/Edge for voice)"}`);
+      if (!cancelled) setPhase((p) => (p === "boot" ? "ready" : p));
+    })();
+
+    const tick = () => setClock(new Date().toLocaleTimeString("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+    tick();
+    const clockTimer = window.setInterval(tick, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(clockTimer);
+      core?.dispose();
+      coreRef.current = null;
+      voiceRef.current?.stop();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => store.set(PREF_STORE, JSON.stringify({ mode, lang, muted })), [mode, lang, muted]);
+
+  /** Connector labels follow the 3D nodes — positioned directly in the DOM each frame (no React renders). */
+  const renderLabels = useCallback((labels: LabelPos[]) => {
+    const host = labelsRef.current;
+    if (!host) return;
+    for (const l of labels) {
+      let el = host.querySelector<HTMLDivElement>(`[data-id="${CSS.escape(l.id)}"]`);
+      if (!el) {
+        el = document.createElement("div");
+        el.dataset.id = l.id;
+        el.className = "jv-node-label";
+        el.innerHTML = `<i></i><span></span>`;
+        host.appendChild(el);
+      }
+      el.dataset.status = l.status;
+      el.querySelector("span")!.textContent = l.label;
+      const near = l.depth < 6.4;
+      el.style.transform = `translate(${l.x}vw, ${l.y}vh) translate(-50%, -160%) scale(${near ? 1 : 0.86})`;
+      el.style.opacity = String((near ? 0.95 : 0.45) + l.flash * 0.5);
+      el.classList.toggle("is-flash", l.flash > 0.05);
+    }
+    for (const el of Array.from(host.children) as HTMLElement[]) if (!labels.some((l) => l.id === el.dataset.id)) el.remove();
+  }, []);
+
+  // ── orb state & audio level ──────────────────────────────────────────────
+  const coreState: CoreState = speaking ? "speaking" : busy ? "thinking" : listening ? "listening" : "idle";
+  useEffect(() => coreRef.current?.setState(coreState), [coreState]);
+  useEffect(() => {
+    let raf = 0;
+    const loop = () => {
+      raf = requestAnimationFrame(loop);
+      const v = voiceRef.current;
+      coreRef.current?.setLevel(v ? v.level() * (speaking || listening ? 1 : 0.2) : 0);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [speaking, listening]);
+
+  useEffect(() => {
+    logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
+  }, [turns]);
+
+  // ── the conversation ─────────────────────────────────────────────────────
+  const patchTurn = (id: string, fn: (t: Turn) => Turn) => setTurns((ts) => ts.map((t) => (t.id === id ? fn(t) : t)));
+
+  const send = useCallback(
+    async (text: string) => {
+      const q = text.trim();
+      if (!q) return;
+      abortRef.current?.abort();
+      voiceRef.current?.cancelSpeech();
+      const ac = new AbortController();
+      abortRef.current = ac;
+      const user: Turn = { id: uid(), role: "user", text: q, thought: "", tools: [], actions: [] };
+      const reply: Turn = { id: uid(), role: "assistant", text: "", thought: "", tools: [], actions: [], pending: true };
+      const history: ChatTurn[] = [...turnsRef.current.filter((t) => !t.pending && t.text), user].map((t) => ({ role: t.role, content: t.text }));
+      setTurns((ts) => [...ts.filter((t) => !t.pending), user, reply]);
+      setBusy(true);
+      setInterim("");
+      setThought("");
+      setStage("capture");
+      setStagesDone(new Set<Stage>(["capture"]));
+
+      const markStage = (s: Stage) => {
+        setStage(s);
+        setStagesDone((d) => new Set(d).add(s));
+      };
+      const onEvent = (e: BrainEvent) => {
+        switch (e.type) {
+          case "stage":
+            markStage(e.stage);
+            break;
+          case "thinking":
+            setThought((t) => (t + e.text).slice(-320));
+            patchTurn(reply.id, (t) => ({ ...t, thought: (t.thought + e.text).slice(-4000) }));
+            break;
+          case "tool":
+            coreRef.current?.pulse(e.connector);
+            patchTurn(reply.id, (t) => {
+              const exists = t.tools.some((x) => x.id === e.id);
+              return { ...t, tools: exists ? t.tools.map((x) => (x.id === e.id ? { ...x, status: e.status, summary: e.summary ?? x.summary } : x)) : [...t.tools, { id: e.id, name: e.name, connector: e.connector, status: e.status, summary: e.summary }] };
+            });
+            break;
+          case "text":
+            voiceRef.current?.feed(e.text);
+            patchTurn(reply.id, (t) => ({ ...t, text: t.text + e.text }));
+            break;
+          case "action":
+            markStage("gate");
+            patchTurn(reply.id, (t) => ({ ...t, actions: [...t.actions, { url: e.url, label: e.label }] }));
+            break;
+          case "done":
+            patchTurn(reply.id, (t) => ({ ...t, pending: false, mode: e.mode, servedBy: e.servedBy }));
+            break;
+          case "error":
+            voiceRef.current?.feed(` ${e.message}`);
+            patchTurn(reply.id, (t) => ({ ...t, pending: false, text: t.text ? `${t.text}\n\n⚠ ${e.message}` : e.message }));
+            break;
+        }
+      };
+
+      try {
+        const res = await fetch("/api/brain", { method: "POST", headers: headers(), body: JSON.stringify({ messages: history }), signal: ac.signal });
+        if (res.status === 401 || res.status === 403) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          setAccessIssue({ code: res.status, message: body.error ?? "Access denied" });
+          throw new Error(body.error ?? "Access denied");
+        }
+        if (!res.ok || !res.body) throw new Error(`Core returned ${res.status}`);
+        const parse = createSSEParser(onEvent);
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          parse(value);
+        }
+        voiceRef.current?.flush();
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") onEvent({ type: "error", message: (err as Error).message || "Connection to the core failed." });
+      } finally {
+        if (abortRef.current === ac) {
+          abortRef.current = null;
+          setBusy(false);
+          setStage(null);
+          patchTurn(reply.id, (t) => ({ ...t, pending: false }));
+          void loadStatus();
+        }
+      }
+    },
+    [headers, loadStatus],
+  );
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
+  // ── voice wiring ─────────────────────────────────────────────────────────
+  const ensureVoice = useCallback(() => {
+    if (voiceRef.current) return voiceRef.current;
+    const v = new VoiceIO({
+      onInterim: (t) => setInterim(t),
+      onCommand: (t) => void sendRef.current(t),
+      onWake: () => {
+        coreRef.current?.wake();
+        setInterim("Listening…");
+      },
+      onBargeIn: () => {
+        abortRef.current?.abort();
+        coreRef.current?.wake();
+      },
+      onListening: setListening,
+      onSpeaking: setSpeaking,
+      onError: flash,
+    });
+    voiceRef.current = v;
+    return v;
+  }, [flash]);
+
+  useEffect(() => {
+    const v = voiceRef.current;
+    if (!v) return;
+    v.mode = mode;
+    v.muted = muted;
+    if (muted) v.cancelSpeech();
+  }, [mode, muted]);
+  useEffect(() => voiceRef.current?.setLang(lang), [lang]);
+
+  const initialize = useCallback(async () => {
+    const v = ensureVoice();
+    v.mode = mode;
+    v.muted = muted;
+    v.lang = lang;
+    setPhase("live");
+    coreRef.current?.wake();
+    if (speechSupported()) await v.start();
+    const g = greeting(lang, status?.mode !== "live");
+    setTurns((ts) => (ts.length ? ts : [{ id: uid(), role: "assistant", text: g, thought: "", tools: [], actions: [] }]));
+    v.feed(g);
+    v.flush();
+  }, [ensureVoice, mode, muted, lang, status]);
+
+  const talkNow = useCallback(() => {
+    const v = ensureVoice();
+    if (v.isSpeaking) {
+      v.cancelSpeech();
+      abortRef.current?.abort();
+    }
+    v.openFollowUp(12000);
+    coreRef.current?.wake();
+    setInterim("Listening…");
+  }, [ensureVoice]);
+
+  // keyboard: Space talk · Esc stop · / type · M mute
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = (e.target as HTMLElement)?.tagName === "INPUT" || (e.target as HTMLElement)?.tagName === "TEXTAREA";
+      if (e.key === "Escape") {
+        voiceRef.current?.cancelSpeech();
+        abortRef.current?.abort();
+        setMemoryOpen(false);
+        (e.target as HTMLElement)?.blur?.();
+        return;
+      }
+      if (typing || phase !== "live") return;
+      if (e.key === " ") {
+        e.preventDefault();
+        talkNow();
+      } else if (e.key === "/") {
+        e.preventDefault();
+        inputRef.current?.focus();
+      } else if (e.key.toLowerCase() === "m") setMuted((m) => !m);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [phase, talkNow]);
+
+  // ── feedback (the accuracy loop) ─────────────────────────────────────────
+  const rate = useCallback(
+    async (turn: Turn, rating: "up" | "down", note = "") => {
+      const idx = turnsRef.current.findIndex((t) => t.id === turn.id);
+      const question = [...turnsRef.current.slice(0, idx)].reverse().find((t) => t.role === "user")?.text ?? "";
+      patchTurn(turn.id, (t) => ({ ...t, rating }));
+      if (rating === "down" && !note) return; // wait for the correction text
+      const res = await fetch("/api/brain/feedback", { method: "POST", headers: headers(), body: JSON.stringify({ rating, question, answer: turn.text, note }) }).catch(() => null);
+      if (res?.ok) {
+        patchTurn(turn.id, (t) => ({ ...t, learned: true }));
+        flash(rating === "up" ? "Feedback stored." : "Correction learned — JARVIS will use it from now on.");
+        void loadStatus();
+      } else flash("Could not store feedback.");
+    },
+    [headers, flash, loadStatus],
+  );
+
+  const openMemory = useCallback(async () => {
+    setMemoryOpen(true);
+    const res = await fetch("/api/brain/memory", { headers: headers(), cache: "no-store" }).catch(() => null);
+    if (res?.ok) setMemory(await res.json());
+  }, [headers]);
+
+  const forget = useCallback(
+    async (id: string) => {
+      await fetch(`/api/brain/memory?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: headers() }).catch(() => null);
+      setMemory((m) => (m ? { ...m, items: m.items.filter((i) => i.id !== id) } : m));
+      void loadStatus();
+    },
+    [headers, loadStatus],
+  );
+
+  const lastAssistant = [...turns].reverse().find((t) => t.role === "assistant");
+  const caption = interim || (busy && lastAssistant?.pending ? lastAssistant.text.split(/(?<=[.!?؟])\s/).slice(-1)[0] : "");
+  const online = status?.connectors.filter((c) => c.status === "online").length ?? 0;
+  const rtl = lang.startsWith("ar");
+
+  return (
+    <div className={`jv-root jv-${coreState} ${phase === "live" ? "is-live" : ""}`}>
+      <canvas ref={canvasRef} className="jv-canvas" aria-hidden />
+      {glFailed && <div className="jv-fallback-orb" aria-hidden />}
+      <div ref={labelsRef} className="jv-labels" aria-hidden />
+      <BinaryRain />
+      <div className="jv-vignette" aria-hidden />
+
+      {/* corner HUD */}
+      <header className="jv-top">
+        <div className="jv-brand">
+          <span className="jv-logo">J.A.R.V.I.S</span>
+          <span className="jv-sub">Neural Core · personal intelligence</span>
+        </div>
+        <div className="jv-top-right">
+          <span className={`jv-badge ${status?.mode === "live" ? "is-live" : "is-demo"}`} title={status?.mode === "live" ? `Reasoning: ${status.model} · effort ${status.effort}` : "No API key on the server — local intents only"}>
+            {status ? (status.mode === "live" ? `LIVE · ${status.model}` : "DEMO MODE") : "OFFLINE"}
+          </span>
+          <span className="jv-clock">{clock} CAI</span>
+          <nav className="jv-modules" aria-label="Modules">
+            <Link href="/air" title="JARVIS Air — control your computer with hand gestures">
+              Air
+            </Link>
+            <Link href="/event" title="Event experience mode for LED walls">
+              Event
+            </Link>
+          </nav>
+        </div>
+      </header>
+
+      <aside className={`jv-systems ${showSystems ? "is-open" : ""}`} aria-label="Systems">
+        <div className="jv-panel-title">
+          Systems <em>{status ? `${online}/${status.connectors.length}` : "—"}</em>
+        </div>
+        <ul>
+          {(status?.connectors ?? []).map((c: ConnectorInfo) => (
+            <li key={c.id} data-status={c.status} title={c.detail}>
+              <i />
+              <span>{c.label}</span>
+              <small>{c.status === "online" ? c.detail : c.status === "needs-setup" ? "setup" : "offline"}</small>
+            </li>
+          ))}
+        </ul>
+        {status && (
+          <div className="jv-mem">
+            <div>
+              <b>{status.memory.facts}</b> memories
+            </div>
+            <div>
+              <b>{status.memory.corrections}</b> corrections
+            </div>
+            <div>
+              <b>{status.memory.tasks}</b> open tasks
+            </div>
+            <button type="button" className="jv-link" onClick={openMemory}>
+              Inspect memory →
+            </button>
+            {status.storage === "ephemeral" && <p className="jv-warn">Memory resets on this host. Set JARVIS_DATA_DIR for persistence.</p>}
+          </div>
+        )}
+      </aside>
+
+      {/* transcript */}
+      <section className={`jv-log ${showLog ? "is-open" : ""}`} aria-label="Conversation" dir={rtl ? "rtl" : undefined}>
+        <div className="jv-panel-title">
+          Transcript <em>{turns.filter((t) => t.role === "user").length}</em>
+        </div>
+        <div className="jv-log-scroll" ref={logRef}>
+          {turns.length === 0 && <p className="jv-empty">Say “Jarvis…” or type below. Try “what's my status?”, “remember that my client meeting is on Sunday”, or “what do you know about me?”</p>}
+          {turns.map((t) => (
+            <article key={t.id} className={`jv-msg jv-${t.role} ${t.pending ? "is-pending" : ""}`}>
+              {t.role === "assistant" && t.tools.length > 0 && (
+                <div className="jv-tools">
+                  {t.tools.map((x) => (
+                    <span key={x.id} className={`jv-tool is-${x.status}`}>
+                      {x.connector} · {x.summary ?? x.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <p>{t.text || (t.pending ? "…" : "")}</p>
+              {t.actions.map((a) => (
+                <a key={a.url} className="jv-action" href={a.url} target="_blank" rel="noopener noreferrer">
+                  {a.label} ↗
+                </a>
+              ))}
+              {t.role === "assistant" && !t.pending && t.text && turns.indexOf(t) > 0 && (
+                <div className="jv-rate">
+                  {t.thought && (
+                    <details>
+                      <summary>reasoning</summary>
+                      <pre>{t.thought}</pre>
+                    </details>
+                  )}
+                  {t.servedBy && <small title="Served by a fallback model">via {t.servedBy}</small>}
+                  {!t.learned ? (
+                    <>
+                      <button type="button" aria-label="Good answer" className={t.rating === "up" ? "is-on" : ""} onClick={() => rate(t, "up")}>
+                        ▲
+                      </button>
+                      <button type="button" aria-label="Wrong answer — correct it" className={t.rating === "down" ? "is-on" : ""} onClick={() => rate(t, "down")}>
+                        ▼
+                      </button>
+                    </>
+                  ) : (
+                    <small className="jv-learned">learned ✓</small>
+                  )}
+                  {t.rating === "down" && !t.learned && (
+                    <form
+                      className="jv-correct"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const note = String(new FormData(e.currentTarget).get("note") ?? "").trim();
+                        if (note) void rate(t, "down", note);
+                      }}
+                    >
+                      <input name="note" placeholder="What's the correct answer?" autoFocus maxLength={2000} />
+                      <button type="submit">Teach</button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+      </section>
+
+      {/* thought trace + caption */}
+      <div className="jv-center" aria-live="polite">
+        <div className="jv-state">{coreState === "idle" ? (phase === "live" ? (mode === "wake" ? "SAY “JARVIS”" : "LISTENING FREELY") : "STANDBY") : coreState.toUpperCase()}</div>
+        {busy && thought && <div className="jv-thought">{thought}</div>}
+        {caption && (
+          <div className="jv-caption" dir={rtl ? "auto" : undefined}>
+            {caption}
+          </div>
+        )}
+      </div>
+
+      {/* pipeline */}
+      <ol className="jv-pipeline" aria-label="Processing pipeline">
+        {STAGES.map((s, i) => (
+          <li key={s.id} className={`${stage === s.id ? "is-active" : ""} ${stagesDone.has(s.id) ? "is-done" : ""}`}>
+            <span className="jv-dot" />
+            <b>
+              {String(i + 1).padStart(2, "0")} {s.label}
+            </b>
+            <small>{s.hint}</small>
+          </li>
+        ))}
+      </ol>
+
+      {/* command bar */}
+      {phase === "live" && (
+        <form
+          className="jv-bar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send(input);
+            setInput("");
+          }}
+        >
+          <button type="button" className={`jv-mic ${listening ? "is-on" : ""}`} onClick={talkNow} title="Talk now (Space)" aria-label="Talk now">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden>
+              <path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z" />
+            </svg>
+          </button>
+          <input ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={voiceOk ? "Speak, or type a command…  ( / )" : "Type a command…"} dir="auto" aria-label="Command" />
+          <div className="jv-toggles">
+            <button type="button" onClick={() => setMode((m) => (m === "wake" ? "open" : "wake"))} title="Wake word: only respond to “Jarvis…”. Conversation: respond to everything.">
+              {mode === "wake" ? "Wake word" : "Conversation"}
+            </button>
+            <button type="button" onClick={() => setLang((l) => (l === "en-US" ? "ar-EG" : "en-US"))} title="Voice language">
+              {lang === "en-US" ? "EN" : "عربي"}
+            </button>
+            <button type="button" className={muted ? "is-off" : ""} onClick={() => setMuted((m) => !m)} title="Voice replies (M)">
+              {muted ? "Muted" : "Voice"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="jv-mobile-tabs">
+        <button type="button" onClick={() => (setShowSystems((s) => !s), setShowLog(false))}>
+          Systems
+        </button>
+        <button type="button" onClick={() => (setShowLog((s) => !s), setShowSystems(false))}>
+          Transcript
+        </button>
+      </div>
+
+      {/* boot overlay */}
+      {phase !== "live" && (
+        <div className="jv-boot">
+          <div className="jv-boot-box">
+            <div className="jv-boot-logo">J.A.R.V.I.S</div>
+            <div className="jv-boot-sub">Just A Rather Very Intelligent System</div>
+            <pre className="jv-boot-log">{bootLines.join("\n")}</pre>
+            {accessIssue ? (
+              accessIssue.code === 401 ? (
+                <form
+                  className="jv-key"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    store.set(KEY_STORE, keyDraft.trim());
+                    void loadStatus();
+                  }}
+                >
+                  <input type="password" value={keyDraft} onChange={(e) => setKeyDraft(e.target.value)} placeholder="Access key" autoFocus />
+                  <button type="submit">Unlock</button>
+                </form>
+              ) : (
+                <p className="jv-warn">{accessIssue.message}</p>
+              )
+            ) : (
+              <button type="button" className="jv-init" disabled={phase === "boot"} onClick={() => void initialize()}>
+                {phase === "boot" ? "INITIALIZING…" : "ENGAGE"}
+              </button>
+            )}
+            <p className="jv-boot-hint">Microphone is used for speech recognition in your browser. Nothing is recorded.</p>
+          </div>
+        </div>
+      )}
+
+      {memoryOpen && (
+        <div className="jv-drawer" role="dialog" aria-label="Memory" onClick={(e) => e.target === e.currentTarget && setMemoryOpen(false)}>
+          <div className="jv-drawer-box">
+            <div className="jv-panel-title">
+              Memory cortex
+              <button type="button" className="jv-link" onClick={() => setMemoryOpen(false)}>
+                close ✕
+              </button>
+            </div>
+            {!memory ? (
+              <p className="jv-empty">Loading…</p>
+            ) : (
+              <>
+                {memory.items.length === 0 && <p className="jv-empty">Nothing yet. Tell JARVIS about yourself — it saves what matters.</p>}
+                <ul className="jv-mem-list">
+                  {memory.items.map((m) => (
+                    <li key={m.id} data-kind={m.kind}>
+                      <em>{m.kind}</em>
+                      <span>{m.text}</span>
+                      <button type="button" onClick={() => void forget(m.id)} aria-label="Forget">
+                        forget
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {memory.tasks.length > 0 && (
+                  <>
+                    <div className="jv-panel-title">Tasks</div>
+                    <ul className="jv-mem-list">
+                      {memory.tasks.map((t) => (
+                        <li key={t.id} className={t.done ? "is-done" : ""}>
+                          <em>{t.done ? "done" : "open"}</em>
+                          <span>{t.text}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="jv-toast">{toast}</div>}
+    </div>
+  );
+}

@@ -10,7 +10,7 @@ const nextConfig: NextConfig = {
       {
         source: "/(.*)",
         headers: [
-          { key: "Permissions-Policy", value: "camera=(self), microphone=(), geolocation=(), picture-in-picture=(self)" },
+          { key: "Permissions-Policy", value: "camera=(self), microphone=(self), geolocation=(), picture-in-picture=(self)" },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "X-Frame-Options", value: "DENY" },

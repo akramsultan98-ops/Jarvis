@@ -1,0 +1,38 @@
+/** Wire protocol between the JARVIS brain (server) and the neural-core UI (browser). */
+
+export type Stage = "capture" | "classify" | "route" | "process" | "respond" | "gate";
+
+export type CoreState = "idle" | "listening" | "thinking" | "speaking";
+
+export type BrainEvent =
+  | { type: "stage"; stage: Stage }
+  | { type: "thinking"; text: string }
+  | { type: "tool"; id: string; name: string; connector: string; status: "start" | "done" | "error"; summary?: string }
+  | { type: "text"; text: string }
+  | { type: "action"; kind: "open"; url: string; label: string }
+  | { type: "done"; stopReason: string; model?: string; servedBy?: string; mode: "live" | "demo" }
+  | { type: "error"; message: string };
+
+/** What the browser sends: plain-text history. Tool traffic of earlier turns stays on the server side. */
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ConnectorInfo {
+  id: string;
+  label: string;
+  kind: "memory" | "tasks" | "knowledge" | "web" | "http" | "mcp" | "module";
+  status: "online" | "offline" | "needs-setup";
+  detail: string;
+}
+
+export interface BrainStatus {
+  mode: "live" | "demo";
+  model: string;
+  effort: string;
+  connectors: ConnectorInfo[];
+  memory: { facts: number; corrections: number; tasks: number; feedback: number };
+  storage: "persistent" | "ephemeral";
+  protected: boolean;
+}

@@ -1,4 +1,48 @@
-# JARVIS Air
+# J.A.R.V.I.S — Neural Core
+
+A personal AI **brain** you talk to and that talks back — not a web page. Open it and you get a living neural core: a particle sphere that breathes with your voice, a brain-shaped synapse graph that fires while it thinks, data streaming up from a silicon die, and an orbit of your connected systems that light up as JARVIS reaches into them.
+
+```
+ you ──voice──▶ ears (speech recognition, wake word "Jarvis", barge-in)
+                 │
+                 ▼  Capture → Classify → Route → Process → Respond → Human gate   (live pipeline on screen)
+           ┌─────────────────────────────────────────────────────────────┐
+           │ BRAIN  Claude Opus 5.5 · adaptive thinking · streaming tools │
+           │  memory ⟷ corrections ⟷ tasks ⟷ knowledge ⟷ web ⟷ EventOps  │
+           │  ⟷ MCP (mail, calendar, drive, GitHub…)                      │
+           └─────────────────────────────────────────────────────────────┘
+                 │
+ you ◀──voice── mouth (sentence-by-sentence speech while the answer streams)
+```
+
+| | |
+| --- | --- |
+| **Talk** | Say “Jarvis, …” (wake-word mode) or switch to *Conversation* mode. `Space` = talk now, `Esc` = stop, `/` = type, `M` = mute. English and Arabic. Interrupt it any time by saying “Jarvis”. |
+| **Accurate by design** | Facts about you and your work come only from tools and memory — never guessed. It names its source, says when a connector is missing, and asks before anything that would send, buy or delete. |
+| **Learns** | Tell it something once and it remembers. Say it was wrong — or press ▼ and type the right answer — and that **correction** overrides its beliefs in every future conversation. *Inspect memory* shows (and forgets) everything it knows. |
+| **Connected** | Memory, tasks, your notes folder, web search, read-only HTTP connectors to work systems (EventOps), and any remote MCP server (Gmail, Calendar, Drive, GitHub, Notion…). |
+| **Measured** | `npm run eval:brain` runs accuracy evals (no invented facts, corrections win, honest about missing connectors, spoken style, Arabic…). Add a case whenever it gets something wrong. |
+| **Installable** | Chrome/Edge → *Install JARVIS*: it opens fullscreen like a desktop app. |
+
+### Start
+
+```bash
+npm install
+echo "ANTHROPIC_API_KEY=sk-ant-..." >> .env.local   # optional — without it the core runs in DEMO MODE
+npm run dev                                          # http://localhost:3000 → ENGAGE
+```
+
+Configuration lives in `.env.example` (model, effort, your name, timezone, knowledge folder, connectors, MCP servers). Data stays in `.jarvis/` on your machine (git-ignored).
+
+**Security.** The brain can read your memory and spend your API credits, so it only answers `localhost` until you set `JARVIS_ACCESS_TOKEN` (then every request needs that key — the UI asks once). HTTP connectors are GET-only, never follow redirects (your token never leaves the configured host), and reject path tricks. Tool inputs are schema-validated before anything runs.
+
+**Under the hood.** `src/brain/server/brain.ts` — streaming tool-use loop (Claude Opus 5.5, adaptive thinking with streamed reasoning summaries, server-side refusal fallback, prompt caching of the stable prompt, parallel tool calls). `tools.ts` — the deterministic tools. `memory.ts` — memory, corrections, tasks, feedback (atomic JSON). `src/brain/client/orb.ts` — three.js neural core (custom GLSL, bloom). `voice.ts` / `speech.ts` — voice loop. `src/components/brain/BrainApp.tsx` — the HUD. Tests: `tests/brain*.test.ts` (including the live loop against a stand-in Messages API).
+
+**EventOps.** Add it to `JARVIS_HTTP_CONNECTORS` once EventOps exposes read-only JSON endpoints for it (a token-scoped `/api/jarvis/*` is the natural next step — not built yet).
+
+---
+
+## Module: JARVIS Air (`/air`) — gesture control
 
 Control your computer with your hands through the camera — the app from the reference video.
 
@@ -76,7 +120,7 @@ Event operator panel → **Large display (LED wall)**:
 
 ```bash
 npm install          # also self-hosts the MediaPipe WASM + hand model into public/
-npm run dev          # http://localhost:3000
+npm run dev          # http://localhost:3000/air (gesture control) · / is the neural core
 ```
 
 To control the real cursor:

@@ -228,7 +228,7 @@ export default function OperatorPanel(p: Props) {
             Toggle menu
           </button>
         </div>
-        <Link className="op-link" href="/">
+        <Link className="op-link" href="/air">
           Switch to PC Control Mode →
         </Link>
       </section>
