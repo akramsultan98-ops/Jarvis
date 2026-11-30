@@ -1051,3 +1051,25 @@
     animation: none;
   }
 }
+
+/* brain selector */
+.jv-toggles .jv-brain {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: rgba(255, 63, 216, 0.45);
+}
+
+.jv-toggles .jv-brain i {
+  font-style: normal;
+  font-size: 8px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(56, 232, 255, 0.14);
+  color: var(--jv-cyan);
+}
+
+.jv-toggles .jv-brain[data-brain="hermes"] i {
+  background: rgba(124, 255, 150, 0.14);
+  color: #7cff96;
+}

@@ -23,8 +23,21 @@ export interface McpServer {
   authorization_token?: string;
 }
 
+export type BrainId = "claude" | "hermes";
+
+export interface HermesConfig {
+  /** OpenAI-compatible endpoint: Ollama (default, local & free), LM Studio, OpenRouter, Nous API… */
+  baseUrl: string;
+  model: string;
+  apiKey: string | null;
+}
+
 export interface BrainConfig {
+  /** Claude credentials are configured. */
   live: boolean;
+  /** Which brain answers when the user has not picked one: auto = Claude if configured, else Hermes. */
+  provider: "auto" | BrainId;
+  hermes: HermesConfig;
   model: string;
   effort: Effort;
   dataDir: string;
@@ -70,6 +83,12 @@ export function loadConfig(env: Env = process.env): BrainConfig {
   const effort = (EFFORTS as readonly string[]).includes(env.JARVIS_EFFORT ?? "") ? (env.JARVIS_EFFORT as Effort) : "medium";
   return {
     live: Boolean(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN),
+    provider: env.JARVIS_PROVIDER === "claude" || env.JARVIS_PROVIDER === "hermes" ? env.JARVIS_PROVIDER : "auto",
+    hermes: {
+      baseUrl: (isHttpsUrl(env.HERMES_BASE_URL) ? env.HERMES_BASE_URL : "http://127.0.0.1:11434/v1").replace(/\/+$/, ""),
+      model: env.HERMES_MODEL?.trim() || "hermes3",
+      apiKey: env.HERMES_API_KEY?.trim() || null,
+    },
     model: env.JARVIS_MODEL?.trim() || "claude-opus-5-5",
     effort,
     dataDir,

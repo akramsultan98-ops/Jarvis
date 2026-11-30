@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { checkAccess, loadConfig } from "@/brain/server/config";
-import { think } from "@/brain/server/brain";
-import { demoThink } from "@/brain/server/demo";
+import { answer } from "@/brain/server/router";
 import type { BrainEvent } from "@/brain/types";
 
 export const runtime = "nodejs";
@@ -10,6 +9,7 @@ export const maxDuration = 300;
 
 const Body = z.object({
   messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(20_000) })).min(1).max(200),
+  brain: z.enum(["auto", "claude", "hermes"]).default("auto"),
 });
 
 /** POST /api/brain — streams the brain's work as Server-Sent Events (one BrainEvent per `data:` line). */
@@ -20,7 +20,7 @@ export async function POST(req: Request) {
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "Invalid request" }, { status: 400 });
 
-  const source = cfg.live ? think(parsed.data.messages, cfg, req.signal) : demoThink(parsed.data.messages, cfg);
+  const source = answer(parsed.data.messages, cfg, parsed.data.brain, req.signal);
   const enc = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {

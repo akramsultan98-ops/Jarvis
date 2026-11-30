@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BrainEvent, BrainStatus, ChatTurn, ConnectorInfo, CoreState, Stage } from "@/brain/types";
+import type { BrainEvent, BrainKind, BrainStatus, ChatTurn, ConnectorInfo, CoreState, Stage } from "@/brain/types";
 import { createSSEParser } from "@/brain/client/sse";
 import { VoiceIO, speechSupported, type VoiceLang } from "@/brain/client/voice";
 import type { LabelPos, NeuralCore } from "@/brain/client/orb";
@@ -26,6 +26,8 @@ interface Turn {
   pending?: boolean;
   mode?: "live" | "demo";
   servedBy?: string;
+  brain?: BrainKind;
+  notice?: string;
   rating?: "up" | "down";
   learned?: boolean;
 }
@@ -94,6 +96,9 @@ export default function BrainApp() {
   const [mode, setMode] = useState<"wake" | "open">("wake");
   const [lang, setLang] = useState<VoiceLang>("en-US");
   const [muted, setMuted] = useState(false);
+  const [brain, setBrain] = useState<"auto" | "claude" | "hermes">("auto");
+  const brainRef = useRef(brain);
+  brainRef.current = brain;
   const [clock, setClock] = useState("");
   const [showLog, setShowLog] = useState(false);
   const [showSystems, setShowSystems] = useState(false);
@@ -133,7 +138,8 @@ export default function BrainApp() {
   // ── boot: WebGL core + status + boot log ────────────────────────────────
   useEffect(() => {
     try {
-      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean };
+      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean; brain?: "auto" | "claude" | "hermes" };
+      if (p.brain) setBrain(p.brain);
       if (p.mode) setMode(p.mode);
       if (p.lang) setLang(p.lang);
       if (p.muted) setMuted(true);
@@ -168,6 +174,7 @@ export default function BrainApp() {
       await new Promise((r) => setTimeout(r, 280));
       const s = await loadStatus();
       push(`LINK  reasoning core ............ ${s ? (s.mode === "live" ? s.model : "DEMO MODE") : "unreachable"}`);
+      if (s) push(`      brains .................... Claude ${s.brains.claude.available ? "✓" : "— no key"} · Hermes ${s.brains.hermes.available ? "✓" : s.brains.hermes.reachable ? `— run: ollama pull ${s.brains.hermes.model}` : "— Ollama not running"}`);
       await new Promise((r) => setTimeout(r, 220));
       if (s) {
         push(`MEM   cortex .................... ${s.memory.facts} memories · ${s.memory.corrections} corrections`);
@@ -192,7 +199,7 @@ export default function BrainApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => store.set(PREF_STORE, JSON.stringify({ mode, lang, muted })), [mode, lang, muted]);
+  useEffect(() => store.set(PREF_STORE, JSON.stringify({ mode, lang, muted, brain })), [mode, lang, muted, brain]);
 
   /** Connector labels follow the 3D nodes — positioned directly in the DOM each frame (no React renders). */
   const renderLabels = useCallback((labels: LabelPos[]) => {
@@ -285,7 +292,11 @@ export default function BrainApp() {
             patchTurn(reply.id, (t) => ({ ...t, actions: [...t.actions, { url: e.url, label: e.label }] }));
             break;
           case "done":
-            patchTurn(reply.id, (t) => ({ ...t, pending: false, mode: e.mode, servedBy: e.servedBy }));
+            patchTurn(reply.id, (t) => ({ ...t, pending: false, mode: e.mode, servedBy: e.servedBy, brain: e.brain }));
+            break;
+          case "notice":
+            flash(e.text);
+            patchTurn(reply.id, (t) => ({ ...t, notice: e.text }));
             break;
           case "error":
             voiceRef.current?.feed(` ${e.message}`);
@@ -295,7 +306,7 @@ export default function BrainApp() {
       };
 
       try {
-        const res = await fetch("/api/brain", { method: "POST", headers: headers(), body: JSON.stringify({ messages: history }), signal: ac.signal });
+        const res = await fetch("/api/brain", { method: "POST", headers: headers(), body: JSON.stringify({ messages: history, brain: brainRef.current }), signal: ac.signal });
         if (res.status === 401 || res.status === 403) {
           const body = (await res.json().catch(() => ({}))) as { error?: string };
           setAccessIssue({ code: res.status, message: body.error ?? "Access denied" });
@@ -322,7 +333,7 @@ export default function BrainApp() {
         }
       }
     },
-    [headers, loadStatus],
+    [headers, loadStatus, flash],
   );
 
   const sendRef = useRef(send);
@@ -440,6 +451,7 @@ export default function BrainApp() {
     [headers, loadStatus],
   );
 
+  const activeBrain: BrainKind = !status ? "demo" : brain === "claude" && status.brains.claude.available ? "claude" : brain === "hermes" && status.brains.hermes.reachable ? "hermes" : status.defaultBrain;
   const lastAssistant = [...turns].reverse().find((t) => t.role === "assistant");
   const caption = interim || (busy && lastAssistant?.pending ? lastAssistant.text.split(/(?<=[.!?؟])\s/).slice(-1)[0] : "");
   const online = status?.connectors.filter((c) => c.status === "online").length ?? 0;
@@ -460,8 +472,11 @@ export default function BrainApp() {
           <span className="jv-sub">Neural Core · personal intelligence</span>
         </div>
         <div className="jv-top-right">
-          <span className={`jv-badge ${status?.mode === "live" ? "is-live" : "is-demo"}`} title={status?.mode === "live" ? `Reasoning: ${status.model} · effort ${status.effort}` : "No API key on the server — local intents only"}>
-            {status ? (status.mode === "live" ? `LIVE · ${status.model}` : "DEMO MODE") : "OFFLINE"}
+          <span
+            className={`jv-badge ${activeBrain === "demo" ? "is-demo" : "is-live"}`}
+            title={activeBrain === "claude" ? `Claude · ${status?.brains.claude.model} · effort ${status?.effort} — most accurate` : activeBrain === "hermes" ? `Hermes · ${status?.brains.hermes.model} on ${status?.brains.hermes.endpoint} — free` : "No brain configured — local intents only"}
+          >
+            {status ? (activeBrain === "demo" ? "DEMO MODE" : `LIVE · ${activeBrain === "hermes" ? status.brains.hermes.model : status.brains.claude.model}`) : "OFFLINE"}
           </span>
           <span className="jv-clock">{clock} CAI</span>
           <nav className="jv-modules" aria-label="Modules">
@@ -539,7 +554,7 @@ export default function BrainApp() {
                       <pre>{t.thought}</pre>
                     </details>
                   )}
-                  {t.servedBy && <small title="Served by a fallback model">via {t.servedBy}</small>}
+                  {(t.servedBy || t.brain) && <small title={t.notice ?? "Brain that answered"}>via {t.servedBy ?? (t.brain === "hermes" ? status?.brains.hermes.model ?? "hermes" : t.brain === "claude" ? "claude" : "demo")}</small>}
                   {!t.learned ? (
                     <>
                       <button type="button" aria-label="Good answer" className={t.rating === "up" ? "is-on" : ""} onClick={() => rate(t, "up")}>
@@ -613,6 +628,16 @@ export default function BrainApp() {
           </button>
           <input ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={voiceOk ? "Speak, or type a command…  ( / )" : "Type a command…"} dir="auto" aria-label="Command" />
           <div className="jv-toggles">
+            <button
+              type="button"
+              className="jv-brain"
+              data-brain={brain}
+              onClick={() => setBrain((b) => (b === "auto" ? "claude" : b === "claude" ? "hermes" : "auto"))}
+              title="Brain: Auto (Claude if available, Hermes otherwise) · Claude (most accurate) · Hermes (free, on this machine)"
+            >
+              {brain === "auto" ? "Auto" : brain === "claude" ? "Claude" : "Hermes"}
+              <i>{brain === "auto" ? (activeBrain === "demo" ? "demo" : activeBrain) : brain === "claude" ? "best" : "free"}</i>
+            </button>
             <button type="button" onClick={() => setMode((m) => (m === "wake" ? "open" : "wake"))} title="Wake word: only respond to “Jarvis…”. Conversation: respond to everything.">
               {mode === "wake" ? "Wake word" : "Conversation"}
             </button>

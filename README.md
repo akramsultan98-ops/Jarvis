@@ -24,6 +24,25 @@ A personal AI **brain** you talk to and that talks back — not a web page. Open
 | **Measured** | `npm run eval:brain` runs accuracy evals (no invented facts, corrections win, honest about missing connectors, spoken style, Arabic…). Add a case whenever it gets something wrong. |
 | **Installable** | Chrome/Edge → *Install JARVIS*: it opens fullscreen like a desktop app. |
 
+### Two brains: Claude (best) + Hermes (free)
+
+| | Claude Opus 5.5 | Hermes (Nous Research, open model) |
+| --- | --- | --- |
+| Accuracy & tool use | best | good for everyday questions, weaker on multi-step tool use |
+| Cost | paid API key | free — runs on your computer |
+| Privacy / offline | cloud | nothing leaves your machine, works offline |
+| Web search, Mail/Calendar (MCP) | yes | no (memory, tasks, notes, HTTP connectors: yes) |
+
+The **brain** button in the command bar cycles *Auto → Claude → Hermes*. Auto uses Claude when a key is configured and Hermes otherwise — and if Claude fails before answering (rejected key, no internet, rate limit), the same question is answered by Hermes automatically. Every answer shows which brain gave it. Compare them on your own questions with `npm run eval:brain -- --brain hermes` vs `--brain claude`.
+
+**Hermes setup (Windows/macOS/Linux):** install [Ollama](https://ollama.com/download), then
+
+```bash
+ollama pull hermes3
+```
+
+Restart `npm run dev` — the Systems log shows `Hermes ✓`. `hermes3` (8B) runs on most PCs; `hermes3:70b` is much smarter but needs a strong GPU (~40 GB VRAM) — set `HERMES_MODEL=hermes3:70b`. For long memories set the Ollama environment variable `OLLAMA_CONTEXT_LENGTH=16384` and restart Ollama.
+
 ### Start
 
 ```bash

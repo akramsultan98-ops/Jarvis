@@ -52,7 +52,7 @@ export function toMessages(history: ChatTurn[]): Anthropic.Beta.BetaMessageParam
 }
 
 function friendly(err: unknown): string {
-  if (err instanceof Anthropic.AuthenticationError) return "My API key was rejected. Check ANTHROPIC_API_KEY on the server.";
+  if (err instanceof Anthropic.AuthenticationError) return "Claude rejected the API key. Put a valid ANTHROPIC_API_KEY in .env.local and restart the server (a Windows environment variable with the same name overrides it).";
   if (err instanceof Anthropic.RateLimitError) return "I'm being rate limited. Give me a moment and ask again.";
   if (err instanceof Anthropic.BadRequestError) return `The request was rejected: ${err.message}`;
   if (err instanceof Anthropic.APIError) return `The model service returned an error (${err.status ?? "network"}). Try again shortly.`;
@@ -145,7 +145,7 @@ export async function* think(history: ChatTurn[], cfg: BrainConfig, signal?: Abo
     const servedBy = message.model !== cfg.model ? message.model : undefined;
     if (message.stop_reason === "refusal") {
       if (!responded) yield { type: "text", text: "I can't help with that one." };
-      yield { type: "done", stopReason: "refusal", model: cfg.model, servedBy, mode: "live" };
+      yield { type: "done", stopReason: "refusal", model: cfg.model, servedBy, brain: "claude", mode: "live" };
       return;
     }
     if (message.stop_reason === "pause_turn") {
@@ -160,7 +160,7 @@ export async function* think(history: ChatTurn[], cfg: BrainConfig, signal?: Abo
     }
     if (message.stop_reason !== "tool_use" || !toolUses.length) {
       for (const a of pendingActions.splice(0)) yield a;
-      yield { type: "done", stopReason: message.stop_reason ?? "end_turn", model: cfg.model, servedBy, mode: "live" };
+      yield { type: "done", stopReason: message.stop_reason ?? "end_turn", model: cfg.model, servedBy, brain: "claude", mode: "live" };
       return;
     }
 

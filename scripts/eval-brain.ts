@@ -1,6 +1,8 @@
 /**
- * JARVIS accuracy evals — `npm run eval:brain` (needs ANTHROPIC_API_KEY; every case is a real, billed model call).
- * Options: --only <id>  --repeat <n>  --effort <low|medium|high|xhigh|max>
+ * JARVIS accuracy evals — `npm run eval:brain -- --brain claude|hermes`.
+ * Claude needs ANTHROPIC_API_KEY (every case is a real, billed call); Hermes needs Ollama running (free).
+ * Run both and compare the scores to decide which brain to trust for what.
+ * Options: --brain <claude|hermes>  --only <id>  --repeat <n>  --effort <low|medium|high|xhigh|max>
  * Each case gets a fresh temporary memory, so evals never touch your real .jarvis data.
  */
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -9,6 +11,7 @@ import path from "node:path";
 import { loadConfig } from "../src/brain/server/config.ts";
 import { MemoryStore, type MemoryKind } from "../src/brain/server/memory.ts";
 import { think } from "../src/brain/server/brain.ts";
+import { hermesStatus, thinkHermes } from "../src/brain/server/hermes.ts";
 import type { ChatTurn } from "../src/brain/types.ts";
 
 interface Case {
@@ -24,10 +27,16 @@ interface Case {
 
 const args = process.argv.slice(2);
 const opt = (k: string) => (args.includes(k) ? args[args.indexOf(k) + 1] : undefined);
-if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
-  console.error("Set ANTHROPIC_API_KEY to run the evals (they make real model calls).");
+const brain = opt("--brain") === "hermes" ? "hermes" : "claude";
+if (brain === "claude" && !process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
+  console.error("Set ANTHROPIC_API_KEY to evaluate Claude (real, billed calls), or run with --brain hermes.");
   process.exit(2);
 }
+if (brain === "hermes" && !(await hermesStatus(loadConfig(process.env))).modelReady) {
+  console.error(`Hermes is not ready. Start Ollama and run: ollama pull ${loadConfig(process.env).hermes.model}`);
+  process.exit(2);
+}
+console.log(`Evaluating the ${brain} brain\n`);
 const file = path.resolve("evals/brain-cases.json");
 const cases = (JSON.parse(readFileSync(file, "utf8")) as { cases: Case[] }).cases.filter((c) => !opt("--only") || c.id === opt("--only"));
 const repeat = Number(opt("--repeat") ?? 1);
@@ -49,7 +58,7 @@ for (const c of cases) {
     for (const turn of c.turns) {
       history.push({ role: "user", content: turn });
       answer = "";
-      for await (const e of think(history, cfg)) {
+      for await (const e of brain === "hermes" ? thinkHermes(history, cfg) : think(history, cfg)) {
         if (e.type === "text") answer += e.text;
         if (e.type === "tool" && e.status === "done") connectors.add(e.connector);
         if (e.type === "error") error = e.message;
@@ -72,5 +81,5 @@ for (const c of cases) {
     if (!ok) console.log(`      ${fails.join("; ")}\n      answer: ${answer.replace(/\s+/g, " ").slice(0, 300)}`);
   }
 }
-console.log(`\n${passed}/${total} passed (${Math.round((passed / Math.max(1, total)) * 100)}%)`);
+console.log(`\n[${brain}] ${passed}/${total} passed (${Math.round((passed / Math.max(1, total)) * 100)}%)`);
 process.exit(passed === total ? 0 : 1);
