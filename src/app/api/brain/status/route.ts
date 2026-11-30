@@ -15,14 +15,14 @@ export async function GET(req: Request) {
   const doc = await new MemoryStore(cfg.dataDir).read();
   const h = await hermesStatus(cfg);
   const host = new URL(cfg.hermes.baseUrl).hostname;
-  const defaultBrain = pickBrain(cfg, "auto", h.up);
+  const defaultBrain = pickBrain(cfg, "auto", h.up || h.localReady);
   const status: BrainStatus = {
     mode: defaultBrain === "demo" ? "demo" : "live",
     model: defaultBrain === "hermes" ? cfg.hermes.model : cfg.model,
     defaultBrain,
     brains: {
       claude: { available: cfg.live, model: cfg.model },
-      hermes: { available: h.modelReady, reachable: h.up, model: cfg.hermes.model, endpoint: host, local: ["localhost", "127.0.0.1"].includes(host), thinkModel: cfg.hermes.thinkModel, thinkReady: h.thinkReady, thinking: cfg.hermes.think },
+      hermes: { available: h.modelReady || h.localReady, reachable: h.up, model: cfg.hermes.model, endpoint: host, local: ["localhost", "127.0.0.1"].includes(host), thinkModel: cfg.hermes.thinkModel, thinkReady: h.thinkReady, thinking: cfg.hermes.think, cloud: host === "openrouter.ai" ? "OpenRouter" : null, credits: h.credits, localFallback: cfg.hermes.localFallback ? { model: cfg.hermes.localFallback.model, ready: h.localReady } : null },
     },
     effort: cfg.effort,
     connectors: await connectorCatalog(cfg),

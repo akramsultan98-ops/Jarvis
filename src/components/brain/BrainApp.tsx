@@ -185,8 +185,12 @@ export default function BrainApp() {
       push(`LINK  brain ..................... ${s ? (s.mode === "live" ? s.model : "DEMO MODE") : "unreachable"}`);
       if (s) {
         const h = s.brains.hermes;
-        push(`      accuracy core ............. ${h.model} ${h.available ? "✓" : h.reachable ? `— run: ollama pull ${h.model}` : "— Ollama not running"}`);
-        push(`      reasoning core ............ ${!h.thinking ? "off" : `${h.thinkModel} ${h.thinkReady ? "✓" : h.reachable ? `— run: ollama pull ${h.thinkModel}` : ""}`}`);
+        const missing = (m: string) => (h.cloud ? (h.reachable ? `— not available on ${h.cloud}` : `— ${h.cloud} unreachable (check OPENROUTER_API_KEY)`) : h.reachable ? `— run: ollama pull ${m}` : "— Ollama not running");
+        const at = h.cloud ? ` · ${h.cloud}` : " · this PC";
+        push(`      accuracy core ............. ${shortName(h.model)} ${h.reachable ? "✓" : missing(h.model)}${at}`);
+        push(`      reasoning core ............ ${!h.thinking ? "off" : `${shortName(h.thinkModel)} ${h.thinkReady ? "✓" : missing(h.thinkModel)}`}`);
+        if (h.credits !== null) push(`      credit .................... ${"$"}${h.credits.toFixed(2)} left`);
+        if (h.localFallback) push(`      offline backup ............ ${h.localFallback.model} ${h.localFallback.ready ? "✓ · this PC" : "— install Ollama + ollama pull hermes3"}`);
         if (s.brains.claude.available) push(`      claude (optional) ......... ${s.brains.claude.model} ✓`);
       }
       await new Promise((r) => setTimeout(r, 220));

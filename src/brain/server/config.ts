@@ -30,8 +30,12 @@ export interface HermesConfig {
   baseUrl: string;
   /** Accuracy core: executes — calls tools, checks facts, writes the answer. */
   model: string;
-  /** Reasoning core: plans only — never calls tools, never answers the user. */
+  /** Reasoning core: plans only — never calls tools, never answers the user. May live on another endpoint. */
   thinkModel: string;
+  thinkBaseUrl: string;
+  thinkApiKey: string | null;
+  /** Local Ollama used when a cloud endpoint (OpenRouter…) fails; null when the primary is already local. */
+  localFallback: { baseUrl: string; model: string } | null;
   /** Run the reasoning core before the accuracy core (HERMES_THINK=off to skip it). */
   think: boolean;
   apiKey: string | null;
@@ -89,13 +93,7 @@ export function loadConfig(env: Env = process.env): BrainConfig {
   return {
     live: Boolean(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN),
     provider: env.JARVIS_PROVIDER === "claude" || env.JARVIS_PROVIDER === "auto" ? env.JARVIS_PROVIDER : "hermes",
-    hermes: {
-      baseUrl: (isHttpsUrl(env.HERMES_BASE_URL) ? env.HERMES_BASE_URL : "http://127.0.0.1:11434/v1").replace(/\/+$/, ""),
-      model: env.HERMES_MODEL?.trim() || "hermes3",
-      thinkModel: env.HERMES_THINK_MODEL?.trim() || env.HERMES_MODEL?.trim() || "hermes3",
-      think: env.HERMES_THINK !== "off" && env.HERMES_THINK !== "0",
-      apiKey: env.HERMES_API_KEY?.trim() || null,
-    },
+    hermes: hermesFrom(env),
     model: env.JARVIS_MODEL?.trim() || "claude-opus-5-5",
     effort,
     dataDir,
@@ -118,6 +116,54 @@ export function loadConfig(env: Env = process.env): BrainConfig {
     userName: env.JARVIS_USER_NAME?.trim() || null,
     timezone: env.JARVIS_TIMEZONE?.trim() || "Africa/Cairo",
   };
+}
+
+export const OLLAMA_URL = "http://127.0.0.1:11434/v1";
+export const OPENROUTER_URL = "https://openrouter.ai/api/v1";
+export const OPENROUTER_DEFAULT_MODEL = "nousresearch/hermes-4-405b";
+export const isOpenRouter = (url: string) => /^https:\/\/openrouter\.ai\//.test(url);
+export const isLocalUrl = (url: string) => {
+  try {
+    return ["localhost", "127.0.0.1"].includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Hermes endpoints. Zero-config paths:
+ *  - nothing set → both cores on local Ollama (hermes3), free;
+ *  - OPENROUTER_API_KEY set → both cores on OpenRouter (Hermes 4 405B), local Ollama as automatic fallback.
+ * Every part can be overridden: HERMES_BASE_URL / HERMES_MODEL / HERMES_API_KEY for the accuracy core,
+ * HERMES_THINK_BASE_URL / HERMES_THINK_MODEL / HERMES_THINK_API_KEY for the reasoning core.
+ */
+function hermesFrom(env: Env): HermesConfig {
+  const orKey = env.OPENROUTER_API_KEY?.trim() || null;
+  const trim = (u: string) => u.replace(/\/+$/, "");
+  const keyFor = (url: string, explicit: string | undefined) => explicit?.trim() || (isOpenRouter(url) ? orKey : null);
+  const modelFor = (url: string) => (isOpenRouter(url) ? OPENROUTER_DEFAULT_MODEL : "hermes3");
+  const baseUrl = trim(isHttpsUrl(env.HERMES_BASE_URL) ? env.HERMES_BASE_URL : orKey ? OPENROUTER_URL : OLLAMA_URL);
+  const model = env.HERMES_MODEL?.trim() || modelFor(baseUrl);
+  const thinkBaseUrl = trim(isHttpsUrl(env.HERMES_THINK_BASE_URL) ? env.HERMES_THINK_BASE_URL : baseUrl);
+  const thinkModel = env.HERMES_THINK_MODEL?.trim() || (thinkBaseUrl === baseUrl ? model : modelFor(thinkBaseUrl));
+  const anyCloud = !isLocalUrl(baseUrl) || !isLocalUrl(thinkBaseUrl);
+  return {
+    baseUrl,
+    model,
+    apiKey: keyFor(baseUrl, env.HERMES_API_KEY),
+    thinkBaseUrl,
+    thinkModel,
+    thinkApiKey: keyFor(thinkBaseUrl, env.HERMES_THINK_API_KEY ?? (thinkBaseUrl === baseUrl ? env.HERMES_API_KEY : undefined)),
+    think: env.HERMES_THINK !== "off" && env.HERMES_THINK !== "0",
+    localFallback: anyCloud && env.HERMES_LOCAL_FALLBACK !== "off" ? { baseUrl: OLLAMA_URL, model: env.HERMES_LOCAL_MODEL?.trim() || "hermes3" } : null,
+  };
+}
+
+/** The same configuration with both cores on the local fallback model (used when the cloud is down). */
+export function withLocalHermes(cfg: BrainConfig): BrainConfig {
+  const fb = cfg.hermes.localFallback;
+  if (!fb) return cfg;
+  return { ...cfg, hermes: { ...cfg.hermes, baseUrl: fb.baseUrl, model: fb.model, apiKey: null, thinkBaseUrl: fb.baseUrl, thinkModel: fb.model, thinkApiKey: null, localFallback: null } };
 }
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);

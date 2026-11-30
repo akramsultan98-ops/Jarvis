@@ -1,4 +1,4 @@
-import type { BrainConfig } from "./config.ts";
+import { isLocalUrl, isOpenRouter, type BrainConfig } from "./config.ts";
 import type { BrainEvent, ChatTurn } from "../types.ts";
 import { MemoryStore, memoryBriefing } from "./memory.ts";
 import { ToolInputError, connectorFor, runTool, toolDefinitions } from "./tools.ts";
@@ -147,30 +147,73 @@ async function* readStream(body: ReadableStream<Uint8Array>): AsyncGenerator<{ c
   }
 }
 
-const cache: { at: number; key: string; up: boolean; models: string[] } = { at: 0, key: "", up: false, models: [] };
+interface Probe {
+  at: number;
+  up: boolean;
+  models: string[];
+  credits: number | null;
+}
+const probes = new Map<string, Probe>();
 
-/** Is the Hermes endpoint reachable and is the model available? (cached for 10 s) */
-export async function hermesStatus(cfg: BrainConfig): Promise<{ up: boolean; modelReady: boolean; thinkReady: boolean; models: string[] }> {
-  const key = `${cfg.hermes.baseUrl}|${cfg.hermes.model}`;
-  if (cache.key !== key || Date.now() - cache.at > 10_000) {
-    try {
-      const res = await fetch(`${cfg.hermes.baseUrl}/models`, { headers: cfg.hermes.apiKey ? { authorization: `Bearer ${cfg.hermes.apiKey}` } : {}, signal: AbortSignal.timeout(1500) });
+/** Reachability of one endpoint (cached 10 s). OpenRouter: the key check (also reports remaining credit). */
+async function probe(baseUrl: string, apiKey: string | null): Promise<Probe> {
+  const id = `${baseUrl}|${apiKey ?? ""}`;
+  const hit = probes.get(id);
+  if (hit && Date.now() - hit.at < 10_000) return hit;
+  let p: Probe = { at: Date.now(), up: false, models: [], credits: null };
+  try {
+    if (isOpenRouter(baseUrl)) {
+      if (apiKey) {
+        const res = await fetch(`${baseUrl}/key`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(3000) });
+        const j = res.ok ? ((await res.json()) as { data?: { limit_remaining?: number | null } }) : {};
+        p = { at: Date.now(), up: res.ok, models: [], credits: typeof j.data?.limit_remaining === "number" ? j.data.limit_remaining : null };
+      }
+    } else {
+      const res = await fetch(`${baseUrl}/models`, { headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(1500) });
       const j = res.ok ? ((await res.json()) as { data?: Array<{ id: string }> }) : { data: [] };
-      Object.assign(cache, { at: Date.now(), key, up: res.ok, models: (j.data ?? []).map((m) => m.id) });
-    } catch {
-      Object.assign(cache, { at: Date.now(), key, up: false, models: [] });
+      p = { at: Date.now(), up: res.ok, models: (j.data ?? []).map((m) => m.id), credits: null };
     }
+  } catch {
+    /* down */
   }
-  const has = (name: string) => {
-    const want = name.toLowerCase();
-    return cache.up && (cache.models.length === 0 || cache.models.some((m) => m.toLowerCase() === want || m.toLowerCase().startsWith(`${want}:`) || (!want.includes(":") && m.toLowerCase().split(":")[0] === want)));
+  probes.set(id, p);
+  return p;
+}
+
+const hasModel = (p: Probe, name: string) => {
+  const want = name.toLowerCase();
+  return p.up && (p.models.length === 0 || p.models.some((m) => m.toLowerCase() === want || m.toLowerCase().startsWith(`${want}:`) || (!want.includes(":") && m.toLowerCase().split(":")[0] === want)));
+};
+
+export interface HermesHealth {
+  up: boolean;
+  modelReady: boolean;
+  thinkReady: boolean;
+  models: string[];
+  credits: number | null;
+  /** Local Ollama fallback is ready (only probed when the primary endpoint is in the cloud). */
+  localReady: boolean;
+}
+
+/** Are the accuracy core, the reasoning core and the local fallback available? */
+export async function hermesStatus(cfg: BrainConfig): Promise<HermesHealth> {
+  const h = cfg.hermes;
+  const main = await probe(h.baseUrl, h.apiKey);
+  const think = h.thinkBaseUrl === h.baseUrl && h.thinkApiKey === h.apiKey ? main : await probe(h.thinkBaseUrl, h.thinkApiKey);
+  const local = h.localFallback ? await probe(h.localFallback.baseUrl, null) : null;
+  return {
+    up: main.up,
+    modelReady: hasModel(main, h.model),
+    thinkReady: hasModel(think, h.thinkModel),
+    models: main.models,
+    credits: main.credits ?? think.credits,
+    localReady: Boolean(local && h.localFallback && hasModel(local, h.localFallback.model)),
   };
-  return { up: cache.up, modelReady: has(cfg.hermes.model), thinkReady: has(cfg.hermes.thinkModel), models: cache.models };
 }
 
 const HERMES_NOTE = `
 
-This session runs on Hermes (an open model on the user's own machine). Web search and mail/calendar connectors are not available in this mode — if a question needs them, say so plainly. Call tools with the provided function interface; never print raw JSON to the user.`;
+This session runs on Hermes (an open model by Nous Research). Web search and mail/calendar connectors are not available in this mode — if a question needs them, say so plainly. Call tools with the provided function interface; never print raw JSON to the user.`;
 
 const PLANNER = `You are the reasoning core of JARVIS, a personal AI system. You think; you never act and you never talk to the user. A second model, the accuracy core, will execute your plan with tools and write the reply.
 
@@ -188,14 +231,21 @@ const TRIVIAL = /^\s*(hi|hello|hey|yo|thanks?|thank you|ok(ay)?|cool|great|good 
 /** Greetings and thanks go straight to the accuracy core — planning them only adds latency. */
 export const needsPlan = (text: string) => !TRIVIAL.test(text) && text.trim().length > 0;
 
-function post(cfg: BrainConfig, body: unknown, signal?: AbortSignal) {
-  return fetch(`${cfg.hermes.baseUrl}/chat/completions`, {
+function post(baseUrl: string, apiKey: string | null, body: unknown, signal?: AbortSignal) {
+  return fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...(cfg.hermes.apiKey ? { authorization: `Bearer ${cfg.hermes.apiKey}` } : {}) },
+    headers: {
+      "content-type": "application/json",
+      ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      ...(isOpenRouter(baseUrl) ? { "x-title": "JARVIS" } : {}),
+    },
     body: JSON.stringify(body),
     signal,
   });
 }
+
+/** Human-readable name of where a core runs, for error messages. */
+const where = (url: string) => (isOpenRouter(url) ? "OpenRouter" : isLocalUrl(url) ? "Ollama" : new URL(url).host);
 
 /** Reasoning core: streams its thinking to the HUD and returns the plan (empty if it is unavailable). */
 async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, tools: ReturnType<typeof toOpenAITools>, signal?: AbortSignal): AsyncGenerator<BrainEvent, string> {
@@ -206,13 +256,35 @@ async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, t
   yield { type: "thinking", text: `[reasoning core · ${cfg.hermes.thinkModel}]\n` };
   let res: Response;
   try {
-    res = await post(cfg, { model: cfg.hermes.thinkModel, stream: true, temperature: 0.4, max_tokens: 1200, messages: [{ role: "system", content: system }, ...turns.map((m) => ({ role: m.role, content: m.content }))] }, signal);
+    res = await post(
+      cfg.hermes.thinkBaseUrl,
+      cfg.hermes.thinkApiKey,
+      {
+        model: cfg.hermes.thinkModel,
+        stream: true,
+        temperature: 0.4,
+        max_tokens: 2000,
+        // OpenRouter's unified switch turns on Hermes 4's thinking mode for the reasoning core only.
+        ...(isOpenRouter(cfg.hermes.thinkBaseUrl) ? { reasoning: { enabled: true } } : {}),
+        messages: [{ role: "system", content: system }, ...turns.map((m) => ({ role: m.role, content: m.content }))],
+      },
+      signal,
+    );
   } catch {
     if (!signal?.aborted) yield { type: "thinking", text: "(reasoning core unreachable — answering directly)\n" };
     return "";
   }
   if (!res.ok || !res.body) {
-    yield { type: "thinking", text: res.status === 404 ? `(reasoning model "${cfg.hermes.thinkModel}" not installed — run: ollama pull ${cfg.hermes.thinkModel})\n` : `(reasoning core returned ${res.status} — answering directly)\n` };
+    const local = isLocalUrl(cfg.hermes.thinkBaseUrl);
+    yield {
+      type: "thinking",
+      text:
+        res.status === 404 && local
+          ? `(reasoning model "${cfg.hermes.thinkModel}" not installed — run: ollama pull ${cfg.hermes.thinkModel})\n`
+          : res.status === 402
+            ? "(reasoning core: no OpenRouter credit left — answering directly)\n"
+            : `(reasoning core: ${where(cfg.hermes.thinkBaseUrl)} returned ${res.status} — answering directly)\n`,
+    };
     return "";
   }
   const split = new TagSplitter();
@@ -264,15 +336,31 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
     const system = `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${memoryBriefing(await memory.read(), 3500)}${planBlock}`;
     let res: Response;
     try {
-      res = await post(cfg, { model: cfg.hermes.model, stream: true, temperature: 0.2, max_tokens: 4096, tools, messages: [{ role: "system", content: system }, ...convo] }, signal);
+      res = await post(cfg.hermes.baseUrl, cfg.hermes.apiKey, { model: cfg.hermes.model, stream: true, temperature: 0.2, max_tokens: 4096, tools, messages: [{ role: "system", content: system }, ...convo] }, signal);
     } catch (err) {
       if (signal?.aborted) return;
-      yield { type: "error", message: `Hermes is not reachable at ${cfg.hermes.baseUrl}. Start Ollama and run "ollama pull ${cfg.hermes.model}". (${(err as Error).message})` };
+      yield {
+        type: "error",
+        message: isLocalUrl(cfg.hermes.baseUrl)
+          ? `Hermes is not reachable at ${cfg.hermes.baseUrl}. Start Ollama and run "ollama pull ${cfg.hermes.model}". (${(err as Error).message})`
+          : `${where(cfg.hermes.baseUrl)} is not reachable (${(err as Error).message}).`,
+      };
       return;
     }
     if (!res.ok || !res.body) {
       const detail = (await res.text().catch(() => "")).slice(0, 300);
-      yield { type: "error", message: res.status === 404 ? `Hermes model "${cfg.hermes.model}" was not found. Run: ollama pull ${cfg.hermes.model}` : `Hermes returned ${res.status}. ${detail}` };
+      const local = isLocalUrl(cfg.hermes.baseUrl);
+      yield {
+        type: "error",
+        message:
+          res.status === 404 && local
+            ? `Hermes model "${cfg.hermes.model}" was not found. Run: ollama pull ${cfg.hermes.model}`
+            : res.status === 401
+              ? `${where(cfg.hermes.baseUrl)} rejected the API key. Check OPENROUTER_API_KEY in .env.local.`
+              : res.status === 402
+                ? `${where(cfg.hermes.baseUrl)} says the credit has run out. Top up, or run Hermes locally with Ollama.`
+                : `${where(cfg.hermes.baseUrl)} returned ${res.status}. ${detail}`,
+      };
       return;
     }
 

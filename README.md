@@ -24,7 +24,7 @@ A personal AI **brain** you talk to and that talks back — not a web page. Open
 | **Measured** | `npm run eval:brain` runs accuracy evals (no invented facts, corrections win, honest about missing connectors, spoken style, Arabic…). Add a case whenever it gets something wrong. |
 | **Installable** | Chrome/Edge → *Install JARVIS*: it opens fullscreen like a desktop app. |
 
-### The brain: Hermes, free and local — with a reasoning core and an accuracy core
+### The brain: Hermes — a reasoning core and an accuracy core
 
 JARVIS runs on **Hermes** (Nous Research's open models) through [Ollama](https://ollama.com/download) on your own computer: no API key, no cost, works offline, nothing leaves your machine. Each question goes through two models:
 
@@ -33,11 +33,21 @@ JARVIS runs on **Hermes** (Nous Research's open models) through [Ollama](https:/
 
 Greetings skip the reasoning core (faster); if the reasoning model is missing, the accuracy core answers alone.
 
+**With OpenRouter credit (strongest):** put your key in `.env.local` and restart:
+
+```
+OPENROUTER_API_KEY=sk-or-v1-...
+```
+
+Both cores switch to **Hermes 4 405B** (`nousresearch/hermes-4-405b`, ~$1 / $3 per million tokens in / out); the reasoning core runs with Hermes 4's thinking mode on. If OpenRouter fails or the credit runs out, local Ollama Hermes answers instead (when installed). The boot log shows each core, where it runs, the remaining credit (for keys with a limit) and the offline backup. Set a spending limit on the key in the OpenRouter dashboard. With OpenRouter, your questions and the memory briefing are sent to OpenRouter and the model host.
+
+**Free & offline:** no key — Ollama on this PC:
+
 ```bash
 ollama pull hermes3
 ```
 
-That is enough — both cores use `hermes3` by default. With a strong GPU, give the reasoning core a bigger thinking model, e.g. the community Hermes 4.3 build (36B, ~24 GB+ VRAM), in `.env.local`:
+Both cores then use `hermes3`. With a strong GPU, give the reasoning core a bigger thinking model, e.g. the community Hermes 4.3 build (36B, ~24 GB+ VRAM), in `.env.local`:
 
 ```
 HERMES_THINK_MODEL=MonomythDevelopment/hermes-4.3-36b-tools

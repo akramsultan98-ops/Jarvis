@@ -38,7 +38,9 @@ export interface BrainStatus {
   defaultBrain: BrainKind;
   brains: {
     claude: { available: boolean; model: string };
-    hermes: { available: boolean; reachable: boolean; model: string; endpoint: string; local: boolean; thinkModel: string; thinkReady: boolean; thinking: boolean };
+    hermes: { available: boolean; reachable: boolean; model: string; endpoint: string; local: boolean; thinkModel: string; thinkReady: boolean; thinking: boolean;
+      /** "OpenRouter" when the cores run in the cloud; credits = remaining key limit when the key has one. */
+      cloud: string | null; credits: number | null; localFallback: { model: string; ready: boolean } | null };
   };
   effort: string;
   connectors: ConnectorInfo[];

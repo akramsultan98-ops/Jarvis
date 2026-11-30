@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
-import { loadConfig, type BrainConfig } from "../src/brain/server/config.ts";
+import { loadConfig, withLocalHermes, type BrainConfig } from "../src/brain/server/config.ts";
 import { MemoryStore } from "../src/brain/server/memory.ts";
 import { TagSplitter, hermesStatus, parseTextToolCall, thinkHermes, toOpenAITools } from "../src/brain/server/hermes.ts";
 import { answer, pickBrain, type BrainDeps } from "../src/brain/server/router.ts";
@@ -105,14 +105,14 @@ test("when Claude fails before answering (rejected key), Hermes answers the same
       yield { type: "done", stopReason: "end_turn", brain: "hermes", mode: "live" };
     },
     demo: async function* () {},
-    hermesUp: async () => true,
+    hermesUp: async () => ({ primary: true, local: false }),
   };
   const ev = await collect(answer([{ role: "user", content: "hi" }], cfg, "auto", undefined, deps));
   assert.ok(ev.some((e) => e.type === "notice" && /switching to Hermes/.test(e.text)));
   assert.equal(textOf(ev), "Hermes here.");
   assert.ok(!ev.some((e) => e.type === "error"));
   // …but not when Hermes is down: the real error reaches the user
-  const ev2 = await collect(answer([{ role: "user", content: "hi" }], cfg, "auto", undefined, { ...deps, hermesUp: async () => false }));
+  const ev2 = await collect(answer([{ role: "user", content: "hi" }], cfg, "auto", undefined, { ...deps, hermesUp: async () => ({ primary: false, local: false }) }));
   assert.ok(ev2.some((e) => e.type === "error"));
 });
 
@@ -218,4 +218,53 @@ test("dual core: greetings skip planning; a missing reasoning model never blocks
   } finally {
     o.server.close();
   }
+});
+
+test("OpenRouter: one key switches both cores to Hermes 4 405B, with local Ollama as fallback", () => {
+  const c = loadConfig({ OPENROUTER_API_KEY: "or-key" }).hermes;
+  assert.equal(c.baseUrl, "https://openrouter.ai/api/v1");
+  assert.equal(c.model, "nousresearch/hermes-4-405b");
+  assert.equal(c.thinkModel, "nousresearch/hermes-4-405b");
+  assert.equal(c.apiKey, "or-key");
+  assert.equal(c.thinkApiKey, "or-key");
+  assert.deepEqual(c.localFallback, { baseUrl: "http://127.0.0.1:11434/v1", model: "hermes3" });
+  // no key: everything local, no fallback needed, and no key is ever sent to Ollama
+  const l = loadConfig({}).hermes;
+  assert.equal(l.baseUrl, "http://127.0.0.1:11434/v1");
+  assert.equal(l.apiKey, null);
+  assert.equal(l.localFallback, null);
+  // mixed: think in the cloud, execute locally for free; the key only goes to OpenRouter
+  const m = loadConfig({ OPENROUTER_API_KEY: "or-key", HERMES_BASE_URL: "http://127.0.0.1:11434/v1", HERMES_THINK_BASE_URL: "https://openrouter.ai/api/v1" }).hermes;
+  assert.equal(m.model, "hermes3");
+  assert.equal(m.apiKey, null);
+  assert.equal(m.thinkModel, "nousresearch/hermes-4-405b");
+  assert.equal(m.thinkApiKey, "or-key");
+  const local = withLocalHermes(loadConfig({ OPENROUTER_API_KEY: "or-key" }));
+  assert.equal(local.hermes.baseUrl, "http://127.0.0.1:11434/v1");
+  assert.equal(local.hermes.apiKey, null, "the OpenRouter key never reaches the local fallback");
+});
+
+test("cloud Hermes failing (no credit) hands the question to local Hermes; cloud down goes straight to local", async () => {
+  const cfg = loadConfig({ OPENROUTER_API_KEY: "or-key", JARVIS_DATA_DIR: tmp() });
+  const seen: string[] = [];
+  const deps: BrainDeps = {
+    claude: async function* () {},
+    hermes: async function* (_h, c) {
+      seen.push(c.hermes.baseUrl);
+      if (c.hermes.baseUrl.includes("openrouter")) {
+        yield { type: "error", message: "OpenRouter says the credit has run out." };
+        return;
+      }
+      yield { type: "text", text: "Local answer." };
+    },
+    demo: async function* () {},
+    hermesUp: async () => ({ primary: true, local: true }),
+  };
+  const ev = await collect(answer([{ role: "user", content: "hi" }], cfg, "auto", undefined, deps));
+  assert.deepEqual(seen, ["https://openrouter.ai/api/v1", "http://127.0.0.1:11434/v1"]);
+  assert.ok(ev.some((e) => e.type === "notice" && /local Hermes/.test(e.text)));
+  assert.equal(textOf(ev), "Local answer.");
+  seen.length = 0;
+  await collect(answer([{ role: "user", content: "hi" }], cfg, "auto", undefined, { ...deps, hermesUp: async () => ({ primary: false, local: true }) }));
+  assert.deepEqual(seen, ["http://127.0.0.1:11434/v1"]);
 });
