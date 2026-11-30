@@ -348,17 +348,26 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
       return;
     }
     if (!res.ok || !res.body) {
-      const detail = (await res.text().catch(() => "")).slice(0, 300);
+      const raw = (await res.text().catch(() => "")).slice(0, 600);
+      // OpenRouter / Ollama return {"error":{"message":"…"}} — show the provider's own reason.
+      let detail = raw;
+      try {
+        const j = JSON.parse(raw) as { error?: { message?: string } | string };
+        detail = (typeof j.error === "string" ? j.error : j.error?.message) ?? raw;
+      } catch {
+        /* not JSON */
+      }
+      detail = detail.slice(0, 200);
       const local = isLocalUrl(cfg.hermes.baseUrl);
       yield {
         type: "error",
         message:
           res.status === 404 && local
             ? `Hermes model "${cfg.hermes.model}" was not found. Run: ollama pull ${cfg.hermes.model}`
-            : res.status === 401
-              ? `${where(cfg.hermes.baseUrl)} rejected the API key. Check OPENROUTER_API_KEY in .env.local.`
+            : res.status === 401 || res.status === 403
+              ? `${where(cfg.hermes.baseUrl)} rejected the API key (${res.status}: ${detail || "no reason given"}). Check OPENROUTER_API_KEY in .env.local is a normal API key from openrouter.ai/keys.`
               : res.status === 402
-                ? `${where(cfg.hermes.baseUrl)} says the credit has run out. Top up, or run Hermes locally with Ollama.`
+                ? `${where(cfg.hermes.baseUrl)} says there is not enough credit (${detail || "402"}). Top up or raise the key limit, or run Hermes locally with Ollama.`
                 : `${where(cfg.hermes.baseUrl)} returned ${res.status}. ${detail}`,
       };
       return;

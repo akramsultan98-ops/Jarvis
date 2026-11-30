@@ -396,11 +396,13 @@ export default function BrainApp() {
     setPhase("live");
     coreRef.current?.wake();
     if (speechSupported()) await v.start();
-    const g = greeting(lang, status?.mode !== "live");
+    // Ask the server again: the boot-time status may be stale (e.g. a slow first check of the cloud).
+    const fresh = (await loadStatus()) ?? status;
+    const g = greeting(lang, fresh?.mode !== "live");
     setTurns((ts) => (ts.length ? ts : [{ id: uid(), role: "assistant", text: g, thought: "", tools: [], actions: [] }]));
     v.feed(g);
     v.flush();
-  }, [ensureVoice, mode, muted, lang, status]);
+  }, [ensureVoice, mode, muted, lang, status, loadStatus]);
 
   const talkNow = useCallback(() => {
     const v = ensureVoice();
