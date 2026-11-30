@@ -69,7 +69,7 @@ export async function* demoThink(history: ChatTurn[], cfg: BrainConfig, opts: { 
   let reply: string;
   switch (intent.kind) {
     case "greet":
-      reply = `Hello${cfg.userName ? `, ${cfg.userName}` : ""}. Neural core online in demo mode. I can remember things, keep your task list and report system status. Add an Anthropic API key, or start Hermes in Ollama, and I'll think for real.`;
+      reply = `Hello${cfg.userName ? `, ${cfg.userName}` : ""}. Neural core online in demo mode. I can remember things, keep your task list and report system status. Connect OpenRouter or start Hermes in Ollama and I'll think for real.`;
       break;
     case "time": {
       const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
@@ -101,7 +101,7 @@ export async function* demoThink(history: ChatTurn[], cfg: BrainConfig, opts: { 
       break;
     }
     default:
-      reply = "I'm running in demo mode, so I can only remember facts, manage tasks and report status. Start Hermes in Ollama for a free local brain, or set ANTHROPIC_API_KEY for Claude, and I'll answer anything.";
+      reply = "I'm running in demo mode, so I can only remember facts, manage tasks and report status. My brain is not connected: put a working OPENROUTER_API_KEY in .env.local, or start Hermes in Ollama, then restart me.";
   }
   yield* say(reply);
   yield { type: "done", stopReason: "end_turn", brain: "demo", mode: "demo" };

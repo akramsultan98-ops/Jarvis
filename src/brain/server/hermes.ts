@@ -164,9 +164,15 @@ async function probe(baseUrl: string, apiKey: string | null): Promise<Probe> {
   try {
     if (isOpenRouter(baseUrl)) {
       if (apiKey) {
-        const res = await fetch(`${baseUrl}/key`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(3000) });
-        const j = res.ok ? ((await res.json()) as { data?: { limit_remaining?: number | null } }) : {};
-        p = { at: Date.now(), up: res.ok, models: [], credits: typeof j.data?.limit_remaining === "number" ? j.data.limit_remaining : null };
+        // A slow or flaky network must not flip JARVIS into demo mode: only an explicit refusal counts as down;
+        // the real request then reports the exact reason.
+        try {
+          const res = await fetch(`${baseUrl}/key`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(5000) });
+          const j = res.ok ? ((await res.json()) as { data?: { limit_remaining?: number | null } }) : {};
+          p = { at: Date.now(), up: res.ok || ![401, 403].includes(res.status), models: [], credits: typeof j.data?.limit_remaining === "number" ? j.data.limit_remaining : null };
+        } catch {
+          p = { at: Date.now(), up: true, models: [], credits: null };
+        }
       }
     } else {
       const res = await fetch(`${baseUrl}/models`, { headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(1500) });

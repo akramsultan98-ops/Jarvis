@@ -1,6 +1,6 @@
 "use client";
 
-import { extractCommand, takeSpeakable } from "./speech.ts";
+import { extractCommand, isArabic, pickBestVoice, takeSpeakable } from "./speech.ts";
 
 /**
  * Two-way voice for JARVIS in the browser:
@@ -54,14 +54,17 @@ export class VoiceIO {
   private analyser: AnalyserNode | null = null;
   private micStream: MediaStream | null = null;
   private data: Uint8Array<ArrayBuffer> | null = null;
-  private voice: SpeechSynthesisVoice | null = null;
+  private voices: { en: SpeechSynthesisVoice | null; ar: SpeechSynthesisVoice | null } = { en: null, ar: null };
+  /** Chrome drops utterances that are garbage-collected mid-speech (their onend never fires) — keep a reference. */
+  private current: SpeechSynthesisUtterance | null = null;
+  private keepAlive = 0;
 
   private ev: VoiceEvents;
 
   constructor(ev: VoiceEvents) {
     this.ev = ev;
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      const pick = () => (this.voice = this.pickVoice());
+      const pick = () => (this.voices = this.pickVoices());
       pick();
       window.speechSynthesis.addEventListener?.("voiceschanged", pick);
     }
@@ -99,7 +102,6 @@ export class VoiceIO {
 
   setLang(lang: VoiceLang) {
     this.lang = lang;
-    this.voice = this.pickVoice();
     if (this.rec) {
       this.rec.abort(); // onend restarts with the new language
     }
@@ -208,6 +210,8 @@ export class VoiceIO {
     this.queue = [];
     this.speakBuf = "";
     if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
+    this.current = null;
+    window.clearInterval(this.keepAlive);
     if (this.speaking) {
       this.speaking = false;
       this.ev.onSpeaking(false);
@@ -227,35 +231,52 @@ export class VoiceIO {
   private next() {
     const text = this.queue.shift();
     if (!text) {
+      this.current = null;
+      window.clearInterval(this.keepAlive);
       this.speaking = false;
       this.ev.onSpeaking(false);
       this.openFollowUp();
       return;
     }
+    if (!this.voices.en && !this.voices.ar) this.voices = this.pickVoices();
+    // Each sentence gets the voice of its own language: English read by an Arabic voice sounds broken.
+    const ar = isArabic(text);
+    const voice = ar ? this.voices.ar : this.voices.en;
     const u = new SpeechSynthesisUtterance(text);
-    if (this.voice) u.voice = this.voice;
-    u.lang = this.voice?.lang ?? this.lang;
-    u.rate = this.lang.startsWith("ar") ? 0.98 : 1.03;
-    u.pitch = 0.92;
+    if (voice) u.voice = voice;
+    u.lang = voice?.lang ?? (ar ? "ar-EG" : "en-US");
+    const neural = Boolean(voice && /natural|neural|online/i.test(voice.name));
+    u.rate = neural ? 1 : ar ? 0.95 : 1;
+    u.pitch = 1;
     u.onboundary = () => (this.speakLevel = 1);
-    u.onend = () => this.speaking && this.next();
-    u.onerror = () => this.speaking && this.next();
+    u.onend = () => this.current === u && this.speaking && this.next();
+    u.onerror = () => this.current === u && this.speaking && this.next();
+    this.current = u;
     if (!this.speaking) {
       this.speaking = true;
       this.ev.onSpeaking(true);
+      // Chrome stops long speech after ~15 s unless it is nudged; pause/resume is inaudible.
+      window.clearInterval(this.keepAlive);
+      this.keepAlive = window.setInterval(() => {
+        if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+          window.speechSynthesis.pause();
+          window.speechSynthesis.resume();
+        }
+      }, 10_000);
     }
     window.speechSynthesis.speak(u);
   }
 
-  private pickVoice(): SpeechSynthesisVoice | null {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
-    const voices = window.speechSynthesis.getVoices();
-    if (this.lang.startsWith("ar")) return voices.find((v) => v.lang.startsWith("ar")) ?? null;
-    const prefs = [/Daniel/i, /Google UK English Male/i, /Arthur/i, /Ryan.*Online/i, /Guy.*Online/i, /UK English Male/i, /en-GB/i];
-    for (const p of prefs) {
-      const v = voices.find((x) => p.test(x.name) || p.test(x.lang));
-      if (v) return v;
-    }
-    return voices.find((v) => v.lang.startsWith("en")) ?? null;
+  /** Best English and Arabic voices on this device — neural ("Natural"/"Online") voices first. */
+  voiceNames(): { en: string | null; ar: string | null } {
+    if (!this.voices.en && !this.voices.ar) this.voices = this.pickVoices();
+    return { en: this.voices.en?.name ?? null, ar: this.voices.ar?.name ?? null };
   }
+
+  private pickVoices(): { en: SpeechSynthesisVoice | null; ar: SpeechSynthesisVoice | null } {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return { en: null, ar: null };
+    const voices = window.speechSynthesis.getVoices();
+    return { en: pickBestVoice(voices, "en"), ar: pickBestVoice(voices, "ar") };
+  }
+
 }

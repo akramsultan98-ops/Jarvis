@@ -264,3 +264,21 @@ test("SSE parser handles split frames, comments and bad JSON", () => {
     { type: "stage", stage: "route" },
   ]);
 });
+
+test("voices: each sentence uses its own language, and natural (neural) voices win over robotic ones", async () => {
+  const { isArabic, pickBestVoice } = await import("../src/brain/client/speech.ts");
+  assert.equal(isArabic("I'm running in demo mode."), false);
+  assert.equal(isArabic("تمام، هفكرك بكره الساعة ١٠"), true);
+  assert.equal(isArabic("EventOps: المشروع جاهز"), true);
+  const voices = [
+    { name: "Microsoft Hoda - Arabic (Egypt)", lang: "ar-EG", localService: true },
+    { name: "Microsoft Salma Online (Natural) - Arabic (Egypt)", lang: "ar-EG" },
+    { name: "Microsoft David - English (United States)", lang: "en-US", localService: true },
+    { name: "Google US English", lang: "en-US" },
+    { name: "Microsoft Andrew Online (Natural) - English (United States)", lang: "en-US" },
+  ];
+  assert.equal(pickBestVoice(voices, "en")?.name, "Microsoft Andrew Online (Natural) - English (United States)");
+  assert.equal(pickBestVoice(voices, "ar")?.name, "Microsoft Salma Online (Natural) - Arabic (Egypt)");
+  assert.equal(pickBestVoice(voices.slice(2, 4), "en")?.name, "Google US English");
+  assert.equal(pickBestVoice([], "ar"), null);
+});

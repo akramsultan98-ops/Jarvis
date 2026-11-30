@@ -61,3 +61,52 @@ export function extractCommand(transcript: string, mode: "wake" | "open", opts: 
   if (!hasWake) return null;
   return text.replace(WAKE_STRIP, "").trim();
 }
+
+/** True when a chunk is mostly Arabic script — it must be read by an Arabic voice, English by an English one. */
+export function isArabic(text: string): boolean {
+  const ar = (text.match(/[\u0600-\u06FF]/g) ?? []).length;
+  const latin = (text.match(/[A-Za-z]/g) ?? []).length;
+  return ar > 0 && ar >= latin;
+}
+
+export interface VoiceLike {
+  name: string;
+  lang: string;
+  localService?: boolean;
+}
+
+/**
+ * Scores a speech-synthesis voice for JARVIS. Neural voices ("Natural"/"Neural"/"Online", e.g. Microsoft Edge's
+ * Andrew, Ava, Ryan or Salma/Shakir for Egyptian Arabic) sound human; classic local voices sound robotic.
+ * Returns -1 for a voice in the wrong language.
+ */
+export function scoreVoice(v: VoiceLike, lang: "en" | "ar"): number {
+  const l = v.lang.toLowerCase();
+  if (!l.startsWith(lang)) return -1;
+  let score = 0;
+  if (/natural|neural/i.test(v.name)) score += 100;
+  if (/online/i.test(v.name)) score += 40;
+  if (/google/i.test(v.name)) score += 20;
+  if (lang === "ar") {
+    if (l === "ar-eg") score += 30;
+    if (/salma|shakir/i.test(v.name)) score += 10;
+  } else {
+    if (/andrew|brian|ryan|guy|christopher|eric|daniel|arthur|thomas/i.test(v.name)) score += 15;
+    if (l === "en-gb") score += 8;
+    if (l === "en-us") score += 5;
+  }
+  return score;
+}
+
+export function pickBestVoice<T extends VoiceLike>(voices: T[], lang: "en" | "ar"): T | null {
+  let best: T | null = null;
+  let top = -1;
+  for (const v of voices) {
+    const sc = scoreVoice(v, lang);
+    if (sc > top) {
+      top = sc;
+      best = v;
+    }
+  }
+  return best;
+}

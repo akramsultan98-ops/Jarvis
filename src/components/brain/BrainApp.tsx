@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrainEvent, BrainKind, BrainStatus, ChatTurn, ConnectorInfo, CoreState, Stage } from "@/brain/types";
 import { createSSEParser } from "@/brain/client/sse";
 import { VoiceIO, speechSupported, type VoiceLang } from "@/brain/client/voice";
+import { pickBestVoice } from "@/brain/client/speech";
 import type { LabelPos, NeuralCore } from "@/brain/client/orb";
 import BinaryRain from "./BinaryRain";
 
@@ -201,6 +202,19 @@ export default function BrainApp() {
         await new Promise((r) => setTimeout(r, 200));
       }
       push(`AUDIO voice I/O ................. ${speechSupported() ? "ready" : "text only (use Chrome/Edge for voice)"}`);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        // Voices load asynchronously; give the browser a moment, then show which voice JARVIS will use.
+        let voices = window.speechSynthesis.getVoices();
+        for (let i = 0; i < 10 && !voices.length; i++) {
+          await new Promise((r) => setTimeout(r, 150));
+          voices = window.speechSynthesis.getVoices();
+        }
+        const en = pickBestVoice(voices, "en");
+        const ar = pickBestVoice(voices, "ar");
+        const human = (v: SpeechSynthesisVoice | null) => Boolean(v && /natural|neural|online/i.test(v.name));
+        push(`      voice ..................... ${en ? en.name.replace(/ - English.*$/, "") : "none"}${human(en) ? " (natural)" : " — robotic: open JARVIS in Microsoft Edge for natural voices"}`);
+        push(`      arabic voice .............. ${ar ? ar.name.replace(/ - Arabic.*$/, "") : "none installed"}${ar && !human(ar) ? " — robotic" : ""}`);
+      }
       if (!cancelled) setPhase((p) => (p === "boot" ? "ready" : p));
     })();
 
@@ -549,7 +563,7 @@ export default function BrainApp() {
       </aside>
 
       {/* transcript */}
-      <section className={`jv-log ${showLog ? "is-open" : ""}`} aria-label="Conversation" dir={rtl ? "rtl" : undefined}>
+      <section className={`jv-log ${showLog ? "is-open" : ""}`} aria-label="Conversation">
         <div className="jv-panel-title">
           Transcript <em>{turns.filter((t) => t.role === "user").length}</em>
         </div>
@@ -566,7 +580,7 @@ export default function BrainApp() {
                   ))}
                 </div>
               )}
-              <p>{t.text || (t.pending ? "…" : "")}</p>
+              <p dir="auto">{t.text || (t.pending ? "…" : "")}</p>
               {t.actions.map((a) => (
                 <a key={a.url} className="jv-action" href={a.url} target="_blank" rel="noopener noreferrer">
                   {a.label} ↗
@@ -618,7 +632,7 @@ export default function BrainApp() {
         <div className="jv-state">{coreState === "idle" ? (phase === "live" ? (mode === "wake" ? "SAY “JARVIS”" : "LISTENING FREELY") : "STANDBY") : coreState.toUpperCase()}</div>
         {busy && thought && <div className="jv-thought">{thought}</div>}
         {caption && (
-          <div className="jv-caption" dir={rtl ? "auto" : undefined}>
+          <div className="jv-caption" dir="auto">
             {caption}
           </div>
         )}
