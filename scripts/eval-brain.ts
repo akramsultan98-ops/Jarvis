@@ -2,7 +2,7 @@
  * JARVIS accuracy evals — `npm run eval:brain -- --brain claude|hermes`.
  * Claude needs ANTHROPIC_API_KEY (every case is a real, billed call); Hermes needs Ollama running (free).
  * Run both and compare the scores to decide which brain to trust for what.
- * Options: --brain <claude|hermes>  --only <id>  --repeat <n>  --effort <low|medium|high|xhigh|max>
+ * Options: --brain <claude|hermes>  --no-think (Hermes without its reasoning core)  --only <id>  --repeat <n>  --effort <low|…|max>
  * Each case gets a fresh temporary memory, so evals never touch your real .jarvis data.
  */
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -27,7 +27,7 @@ interface Case {
 
 const args = process.argv.slice(2);
 const opt = (k: string) => (args.includes(k) ? args[args.indexOf(k) + 1] : undefined);
-const brain = opt("--brain") === "hermes" ? "hermes" : "claude";
+const brain = opt("--brain") === "claude" ? "claude" : "hermes";
 if (brain === "claude" && !process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
   console.error("Set ANTHROPIC_API_KEY to evaluate Claude (real, billed calls), or run with --brain hermes.");
   process.exit(2);
@@ -36,7 +36,7 @@ if (brain === "hermes" && !(await hermesStatus(loadConfig(process.env))).modelRe
   console.error(`Hermes is not ready. Start Ollama and run: ollama pull ${loadConfig(process.env).hermes.model}`);
   process.exit(2);
 }
-console.log(`Evaluating the ${brain} brain\n`);
+console.log(`Evaluating the ${brain} brain${brain === "hermes" ? (args.includes("--no-think") ? " (accuracy core only)" : " (reasoning core + accuracy core)") : ""}\n`);
 const file = path.resolve("evals/brain-cases.json");
 const cases = (JSON.parse(readFileSync(file, "utf8")) as { cases: Case[] }).cases.filter((c) => !opt("--only") || c.id === opt("--only"));
 const repeat = Number(opt("--repeat") ?? 1);
@@ -47,7 +47,7 @@ for (const c of cases) {
   for (let r = 0; r < repeat; r++) {
     total++;
     const dataDir = mkdtempSync(path.join(tmpdir(), "jarvis-eval-"));
-    const cfg = loadConfig({ ...process.env, JARVIS_DATA_DIR: dataDir, JARVIS_WEB: "0", JARVIS_KNOWLEDGE_DIR: "", JARVIS_HTTP_CONNECTORS: "", JARVIS_MCP_SERVERS: "", ...(opt("--effort") ? { JARVIS_EFFORT: opt("--effort") } : {}) });
+    const cfg = loadConfig({ ...process.env, JARVIS_DATA_DIR: dataDir, JARVIS_WEB: "0", JARVIS_KNOWLEDGE_DIR: "", JARVIS_HTTP_CONNECTORS: "", JARVIS_MCP_SERVERS: "", ...(opt("--effort") ? { JARVIS_EFFORT: opt("--effort") } : {}), ...(args.includes("--no-think") ? { HERMES_THINK: "off" } : {}) });
     const memory = new MemoryStore(dataDir);
     for (const m of c.memory ?? []) await memory.remember(m.kind, m.text, [], "user");
     const history: ChatTurn[] = [];

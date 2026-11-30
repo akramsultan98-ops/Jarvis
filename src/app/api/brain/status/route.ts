@@ -22,7 +22,7 @@ export async function GET(req: Request) {
     defaultBrain,
     brains: {
       claude: { available: cfg.live, model: cfg.model },
-      hermes: { available: h.modelReady, reachable: h.up, model: cfg.hermes.model, endpoint: host, local: ["localhost", "127.0.0.1"].includes(host) },
+      hermes: { available: h.modelReady, reachable: h.up, model: cfg.hermes.model, endpoint: host, local: ["localhost", "127.0.0.1"].includes(host), thinkModel: cfg.hermes.thinkModel, thinkReady: h.thinkReady, thinking: cfg.hermes.think },
     },
     effort: cfg.effort,
     connectors: await connectorCatalog(cfg),

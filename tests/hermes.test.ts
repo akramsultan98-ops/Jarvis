@@ -26,9 +26,14 @@ async function fakeOllama(streams: string[], models = ["hermes3:latest"]) {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      requests.push(JSON.parse(raw) as Json);
+      const body = JSON.parse(raw) as Json;
+      requests.push(body);
+      if (body.model === "not-installed") {
+        res.writeHead(404, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "model not found" } }));
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
-      res.end((streams[requests.length - 1] ?? chunk({ content: "?" }, "stop")) + "data: [DONE]\n\n");
+      res.end((streams.shift() ?? chunk({ content: "?" }, "stop")) + "data: [DONE]\n\n");
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -72,22 +77,24 @@ test("Hermes gets the local tools only (no Anthropic server tools)", () => {
   assert.ok(!names.includes("web_search"));
 });
 
-test("brain choice: auto prefers Claude, falls back to Hermes, then demo; explicit choices are honoured", () => {
+test("brain choice: Hermes is the default; Claude only when chosen; demo when nothing is reachable", () => {
   const claude = loadConfig({ ANTHROPIC_API_KEY: "k" });
   const none = loadConfig({});
-  assert.equal(pickBrain(claude, "auto", true), "claude");
   assert.equal(pickBrain(none, "auto", true), "hermes");
+  assert.equal(pickBrain(claude, "auto", true), "hermes", "Hermes stays primary even when a Claude key exists");
   assert.equal(pickBrain(none, "auto", false), "demo");
-  assert.equal(pickBrain(claude, "hermes", true), "hermes");
-  assert.equal(pickBrain(claude, "hermes", false), "claude");
+  assert.equal(pickBrain(claude, "auto", false), "claude", "Claude covers when Ollama is down");
+  assert.equal(pickBrain(claude, "claude", true), "claude");
   assert.equal(pickBrain(none, "claude", true), "hermes");
-  assert.equal(pickBrain(loadConfig({ ANTHROPIC_API_KEY: "k", JARVIS_PROVIDER: "hermes" }), "auto", true), "hermes");
+  const claudeFirst = loadConfig({ ANTHROPIC_API_KEY: "k", JARVIS_PROVIDER: "auto" });
+  assert.equal(pickBrain(claudeFirst, "auto", true), "claude");
+  assert.equal(pickBrain(loadConfig({ JARVIS_PROVIDER: "auto" }), "auto", true), "hermes");
   assert.equal(loadConfig({}).hermes.baseUrl, "http://127.0.0.1:11434/v1");
   assert.equal(loadConfig({ HERMES_BASE_URL: "http://evil.example.com/v1" }).hermes.baseUrl, "http://127.0.0.1:11434/v1", "plain http only to this machine");
 });
 
 test("when Claude fails before answering (rejected key), Hermes answers the same question", async () => {
-  const cfg = loadConfig({ ANTHROPIC_API_KEY: "bad", JARVIS_DATA_DIR: tmp() });
+  const cfg = loadConfig({ ANTHROPIC_API_KEY: "bad", JARVIS_PROVIDER: "auto", JARVIS_DATA_DIR: tmp() });
   const deps: BrainDeps = {
     claude: async function* () {
       yield { type: "stage", stage: "classify" };
@@ -119,7 +126,7 @@ test("Hermes loop: streamed tool call runs the real tool, result goes back, answ
   const o = await fakeOllama([turn1, turn2]);
   try {
     const dataDir = tmp();
-    const cfg: BrainConfig = loadConfig({ JARVIS_DATA_DIR: dataDir, HERMES_BASE_URL: o.baseUrl });
+    const cfg: BrainConfig = loadConfig({ JARVIS_DATA_DIR: dataDir, HERMES_BASE_URL: o.baseUrl, HERMES_THINK: "off" });
     const ev = await collect(thinkHermes([{ role: "user", content: "Remember I take my coffee black" }], cfg));
     assert.equal(textOf(ev), "Noted, black coffee.");
     assert.ok(ev.some((e) => e.type === "thinking" && e.text === "saved; confirm"));
@@ -147,7 +154,7 @@ test("Hermes loop: <tool_call> written as text is executed and never spoken", as
   const o = await fakeOllama([turn1, turn2]);
   try {
     const dataDir = tmp();
-    const ev = await collect(thinkHermes([{ role: "user", content: "add a task to call the venue" }], loadConfig({ JARVIS_DATA_DIR: dataDir, HERMES_BASE_URL: o.baseUrl })));
+    const ev = await collect(thinkHermes([{ role: "user", content: "add a task to call the venue" }], loadConfig({ JARVIS_DATA_DIR: dataDir, HERMES_BASE_URL: o.baseUrl, HERMES_THINK: "off" })));
     assert.doesNotMatch(textOf(ev), /tool_call|"name"/);
     assert.match(textOf(ev), /Added: call the venue/);
     assert.equal((await new MemoryStore(dataDir).read()).tasks[0].text, "Call the venue");
@@ -169,4 +176,46 @@ test("Hermes status and helpful errors when Ollama is down or the model is missi
   assert.equal((await hermesStatus(down)).up, false);
   const ev = await collect(thinkHermes([{ role: "user", content: "hi" }], down));
   assert.match((ev.at(-1) as { message: string }).message, /ollama pull hermes3/);
+});
+
+test("dual core: the reasoning model plans without tools, the accuracy model executes with the plan as guidance", async () => {
+  const plan = chunk({ content: "<think>The user states a preference.</think>Goal: store the preference. Steps: memory_save kind=preference. Answer: confirm briefly." }, "stop");
+  const exec1 = chunk({ tool_calls: [{ index: 0, id: "call_p", type: "function", function: { name: "memory_save", arguments: '{"kind":"preference","text":"The user prefers tea."}' } }] }, "tool_calls");
+  const exec2 = chunk({ content: "Noted — tea it is." }, "stop");
+  const o = await fakeOllama([plan, exec1, exec2]);
+  try {
+    const dataDir = tmp();
+    const cfg = loadConfig({ JARVIS_DATA_DIR: dataDir, HERMES_BASE_URL: o.baseUrl, HERMES_MODEL: "hermes3", HERMES_THINK_MODEL: "hermes-4.3-36b" });
+    const ev = await collect(thinkHermes([{ role: "user", content: "I prefer tea over coffee" }], cfg));
+    const [thinker, executor] = o.requests;
+    assert.equal(thinker.model, "hermes-4.3-36b");
+    assert.equal(thinker.tools, undefined, "the reasoning core cannot act");
+    assert.equal(executor.model, "hermes3");
+    assert.ok(Array.isArray(executor.tools));
+    const sys = String((executor.messages as Array<Json>)[0].content);
+    assert.match(sys, /Plan from your reasoning core[\s\S]*memory_save kind=preference/);
+    const thought = ev.filter((e) => e.type === "thinking").map((e) => (e as { text: string }).text).join("");
+    assert.match(thought, /reasoning core · hermes-4.3-36b/);
+    assert.match(thought, /The user states a preference/);
+    assert.equal(textOf(ev), "Noted — tea it is.", "the plan is never spoken");
+    assert.equal((await new MemoryStore(dataDir).read()).items[0].text, "The user prefers tea.");
+  } finally {
+    o.server.close();
+  }
+});
+
+test("dual core: greetings skip planning; a missing reasoning model never blocks the answer", async () => {
+  const o = await fakeOllama([chunk({ content: "Hello." }, "stop"), chunk({ content: "Still here." }, "stop")]);
+  try {
+    const base = { JARVIS_DATA_DIR: tmp(), HERMES_BASE_URL: o.baseUrl };
+    const hi = await collect(thinkHermes([{ role: "user", content: "hello" }], loadConfig(base)));
+    assert.equal(o.requests.length, 1);
+    assert.equal(o.requests[0].model, "hermes3");
+    assert.equal(textOf(hi), "Hello.");
+    const ev = await collect(thinkHermes([{ role: "user", content: "what is on my list?" }], loadConfig({ ...base, HERMES_THINK_MODEL: "not-installed" })));
+    assert.match(ev.filter((e) => e.type === "thinking").map((e) => (e as { text: string }).text).join(""), /ollama pull not-installed/);
+    assert.equal(textOf(ev), "Still here.");
+  } finally {
+    o.server.close();
+  }
 });

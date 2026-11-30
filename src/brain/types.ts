@@ -38,7 +38,7 @@ export interface BrainStatus {
   defaultBrain: BrainKind;
   brains: {
     claude: { available: boolean; model: string };
-    hermes: { available: boolean; reachable: boolean; model: string; endpoint: string; local: boolean };
+    hermes: { available: boolean; reachable: boolean; model: string; endpoint: string; local: boolean; thinkModel: string; thinkReady: boolean; thinking: boolean };
   };
   effort: string;
   connectors: ConnectorInfo[];

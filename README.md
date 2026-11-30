@@ -24,30 +24,34 @@ A personal AI **brain** you talk to and that talks back — not a web page. Open
 | **Measured** | `npm run eval:brain` runs accuracy evals (no invented facts, corrections win, honest about missing connectors, spoken style, Arabic…). Add a case whenever it gets something wrong. |
 | **Installable** | Chrome/Edge → *Install JARVIS*: it opens fullscreen like a desktop app. |
 
-### Two brains: Claude (best) + Hermes (free)
+### The brain: Hermes, free and local — with a reasoning core and an accuracy core
 
-| | Claude Opus 5.5 | Hermes (Nous Research, open model) |
-| --- | --- | --- |
-| Accuracy & tool use | best | good for everyday questions, weaker on multi-step tool use |
-| Cost | paid API key | free — runs on your computer |
-| Privacy / offline | cloud | nothing leaves your machine, works offline |
-| Web search, Mail/Calendar (MCP) | yes | no (memory, tasks, notes, HTTP connectors: yes) |
+JARVIS runs on **Hermes** (Nous Research's open models) through [Ollama](https://ollama.com/download) on your own computer: no API key, no cost, works offline, nothing leaves your machine. Each question goes through two models:
 
-The **brain** button in the command bar cycles *Auto → Claude → Hermes*. Auto uses Claude when a key is configured and Hermes otherwise — and if Claude fails before answering (rejected key, no internet, rate limit), the same question is answered by Hermes automatically. Every answer shows which brain gave it. Compare them on your own questions with `npm run eval:brain -- --brain hermes` vs `--brain claude`.
+1. **Reasoning core** (`HERMES_THINK_MODEL`) — thinks: works out what you want, which facts are needed and where they must come from, which tools to call, what to verify. It has no tools and never answers you. Its thinking streams into the HUD.
+2. **Accuracy core** (`HERMES_MODEL`) — executes: follows the plan, calls the tools (memory, tasks, notes, connectors), checks the results and gives the answer. The plan is guidance, never a source of facts.
 
-**Hermes setup (Windows/macOS/Linux):** install [Ollama](https://ollama.com/download), then
+Greetings skip the reasoning core (faster); if the reasoning model is missing, the accuracy core answers alone.
 
 ```bash
 ollama pull hermes3
 ```
 
-Restart `npm run dev` — the Systems log shows `Hermes ✓`. `hermes3` (8B) runs on most PCs; `hermes3:70b` is much smarter but needs a strong GPU (~40 GB VRAM) — set `HERMES_MODEL=hermes3:70b`. For long memories set the Ollama environment variable `OLLAMA_CONTEXT_LENGTH=16384` and restart Ollama.
+That is enough — both cores use `hermes3` by default. With a strong GPU, give the reasoning core a bigger thinking model, e.g. the community Hermes 4.3 build (36B, ~24 GB+ VRAM), in `.env.local`:
+
+```
+HERMES_THINK_MODEL=MonomythDevelopment/hermes-4.3-36b-tools
+```
+
+Measure which setup is more accurate on your own questions (free): `npm run eval:brain` vs `npm run eval:brain -- --no-think`. For long memories set the Ollama environment variable `OLLAMA_CONTEXT_LENGTH=16384` and restart Ollama.
+
+Not available on Hermes: web search and Mail/Calendar (those are Claude API features). **Claude** stays optional: set `ANTHROPIC_API_KEY` and a brain button appears (and `JARVIS_PROVIDER=auto` makes Claude primary with Hermes as automatic fallback).
 
 ### Start
 
 ```bash
 npm install
-echo "ANTHROPIC_API_KEY=sk-ant-..." >> .env.local   # optional — without it the core runs in DEMO MODE
+ollama pull hermes3                                  # the free brain (Ollama must be installed)
 npm run dev                                          # http://localhost:3000 → ENGAGE
 ```
 

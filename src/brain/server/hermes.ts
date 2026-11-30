@@ -8,6 +8,12 @@ import { corePrompt, toMessages } from "./brain.ts";
  * The Hermes brain — Nous Research's open-weight Hermes models through any OpenAI-compatible endpoint.
  * Default: Ollama on this machine (free, offline, nothing leaves the computer). Same tools, same memory,
  * same events as the Claude brain; web search and MCP stay Claude-only (they are Anthropic server tools).
+ *
+ * Dual core:
+ *   1. reasoning core (HERMES_THINK_MODEL) — thinks and writes a plan; it has no tools and never answers;
+ *   2. accuracy core (HERMES_MODEL) — follows the plan, calls the tools, verifies, and writes the reply.
+ * Splitting them lets a reasoning-tuned model plan while a tool-reliable model executes; the plan is
+ * treated as guidance, never as fact.
  */
 
 const MAX_STEPS = 8;
@@ -144,7 +150,7 @@ async function* readStream(body: ReadableStream<Uint8Array>): AsyncGenerator<{ c
 const cache: { at: number; key: string; up: boolean; models: string[] } = { at: 0, key: "", up: false, models: [] };
 
 /** Is the Hermes endpoint reachable and is the model available? (cached for 10 s) */
-export async function hermesStatus(cfg: BrainConfig): Promise<{ up: boolean; modelReady: boolean; models: string[] }> {
+export async function hermesStatus(cfg: BrainConfig): Promise<{ up: boolean; modelReady: boolean; thinkReady: boolean; models: string[] }> {
   const key = `${cfg.hermes.baseUrl}|${cfg.hermes.model}`;
   if (cache.key !== key || Date.now() - cache.at > 10_000) {
     try {
@@ -155,14 +161,86 @@ export async function hermesStatus(cfg: BrainConfig): Promise<{ up: boolean; mod
       Object.assign(cache, { at: Date.now(), key, up: false, models: [] });
     }
   }
-  const want = cfg.hermes.model.toLowerCase();
-  const modelReady = cache.up && (cache.models.length === 0 || cache.models.some((m) => m.toLowerCase() === want || m.toLowerCase().startsWith(`${want}:`) || m.toLowerCase().includes(want)));
-  return { up: cache.up, modelReady, models: cache.models };
+  const has = (name: string) => {
+    const want = name.toLowerCase();
+    return cache.up && (cache.models.length === 0 || cache.models.some((m) => m.toLowerCase() === want || m.toLowerCase().startsWith(`${want}:`) || (!want.includes(":") && m.toLowerCase().split(":")[0] === want)));
+  };
+  return { up: cache.up, modelReady: has(cfg.hermes.model), thinkReady: has(cfg.hermes.thinkModel), models: cache.models };
 }
 
 const HERMES_NOTE = `
 
 This session runs on Hermes (an open model on the user's own machine). Web search and mail/calendar connectors are not available in this mode — if a question needs them, say so plainly. Call tools with the provided function interface; never print raw JSON to the user.`;
+
+const PLANNER = `You are the reasoning core of JARVIS, a personal AI system. You think; you never act and you never talk to the user. A second model, the accuracy core, will execute your plan with tools and write the reply.
+
+Write a short plan, at most 8 lines:
+Goal: what the user really wants, and the language to reply in.
+Facts needed: each fact and where it must come from (a named tool, the memory briefing, or general knowledge). Facts about the user, their work, people, dates and numbers must come from tools or memory, never from assumption.
+Steps: the tool calls to make, in order, with their key arguments. Write "no tools" if none are needed.
+Checks: what to verify before answering, and what to say if the data is missing or a connector is not set up.
+Answer shape: usually one or two spoken sentences.
+
+Do not write the reply itself.`;
+
+const TRIVIAL = /^\s*(hi|hello|hey|yo|thanks?|thank you|ok(ay)?|cool|great|good (morning|afternoon|evening|night)|مرحبا|اهلا|أهلا|شكرا|تمام|السلام عليكم)[\s!.,?؟]*$/i;
+
+/** Greetings and thanks go straight to the accuracy core — planning them only adds latency. */
+export const needsPlan = (text: string) => !TRIVIAL.test(text) && text.trim().length > 0;
+
+function post(cfg: BrainConfig, body: unknown, signal?: AbortSignal) {
+  return fetch(`${cfg.hermes.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(cfg.hermes.apiKey ? { authorization: `Bearer ${cfg.hermes.apiKey}` } : {}) },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+/** Reasoning core: streams its thinking to the HUD and returns the plan (empty if it is unavailable). */
+async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, tools: ReturnType<typeof toOpenAITools>, signal?: AbortSignal): AsyncGenerator<BrainEvent, string> {
+  const toolList = tools.map((t) => `- ${t.function.name}: ${t.function.description.split("\n")[0]}`).join("\n");
+  const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
+  const system = `${PLANNER}\n\nTools the accuracy core can use:\n${toolList}\nNot available in this mode: web search, mail, calendar.\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${briefing}`;
+  const turns = convo.filter((m): m is { role: "user" | "assistant"; content: string } => m.role === "user" || m.role === "assistant").slice(-8);
+  yield { type: "thinking", text: `[reasoning core · ${cfg.hermes.thinkModel}]\n` };
+  let res: Response;
+  try {
+    res = await post(cfg, { model: cfg.hermes.thinkModel, stream: true, temperature: 0.4, max_tokens: 1200, messages: [{ role: "system", content: system }, ...turns.map((m) => ({ role: m.role, content: m.content }))] }, signal);
+  } catch {
+    if (!signal?.aborted) yield { type: "thinking", text: "(reasoning core unreachable — answering directly)\n" };
+    return "";
+  }
+  if (!res.ok || !res.body) {
+    yield { type: "thinking", text: res.status === 404 ? `(reasoning model "${cfg.hermes.thinkModel}" not installed — run: ollama pull ${cfg.hermes.thinkModel})\n` : `(reasoning core returned ${res.status} — answering directly)\n` };
+    return "";
+  }
+  const split = new TagSplitter();
+  let planText = "";
+  let thought = "";
+  try {
+    for await (const d of readStream(res.body)) {
+      if (d.reasoning) {
+        thought += d.reasoning;
+        yield { type: "thinking", text: d.reasoning };
+      }
+      if (d.content) {
+        const o = split.push(d.content);
+        const both = o.thinking + o.text;
+        thought += o.thinking;
+        planText += o.text;
+        if (both) yield { type: "thinking", text: both };
+      }
+    }
+    const o = split.end();
+    planText += o.text;
+    thought += o.thinking;
+  } catch {
+    if (signal?.aborted) return "";
+  }
+  yield { type: "thinking", text: "\n[accuracy core · executing]\n" };
+  return (planText.trim() || thought.trim().slice(-1500)).slice(0, 3000);
+}
 
 export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal?: AbortSignal): AsyncGenerator<BrainEvent> {
   const memory = new MemoryStore(cfg.dataDir);
@@ -176,18 +254,17 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
   }
 
   yield { type: "stage", stage: "classify" };
+  const lastUser = String(convo[convo.length - 1].content);
+  const plan = cfg.hermes.think && needsPlan(lastUser) ? yield* reason(convo, cfg, memoryBriefing(await memory.read(), 2500), tools, signal) : "";
+  if (signal?.aborted) return;
+  const planBlock = plan ? `\n\nPlan from your reasoning core (guidance only — it may be wrong; get facts from tools and memory, and never read the plan out to the user):\n${plan}` : "";
   let responded = false;
   for (let step = 0; step < MAX_STEPS; step++) {
     const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
-    const system = `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${memoryBriefing(await memory.read(), 3500)}`;
+    const system = `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${memoryBriefing(await memory.read(), 3500)}${planBlock}`;
     let res: Response;
     try {
-      res = await fetch(`${cfg.hermes.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...(cfg.hermes.apiKey ? { authorization: `Bearer ${cfg.hermes.apiKey}` } : {}) },
-        body: JSON.stringify({ model: cfg.hermes.model, stream: true, temperature: 0.3, max_tokens: 4096, tools, messages: [{ role: "system", content: system }, ...convo] }),
-        signal,
-      });
+      res = await post(cfg, { model: cfg.hermes.model, stream: true, temperature: 0.2, max_tokens: 4096, tools, messages: [{ role: "system", content: system }, ...convo] }, signal);
     } catch (err) {
       if (signal?.aborted) return;
       yield { type: "error", message: `Hermes is not reachable at ${cfg.hermes.baseUrl}. Start Ollama and run "ollama pull ${cfg.hermes.model}". (${(err as Error).message})` };

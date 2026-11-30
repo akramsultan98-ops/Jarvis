@@ -61,6 +61,9 @@ const store = {
   },
 };
 
+/** "MonomythDevelopment/hermes-4.3-36b-tools:latest" → "hermes-4.3-36b-tools" */
+const shortName = (m: string) => m.split("/").pop()!.replace(/:latest$/, "");
+
 function greeting(lang: VoiceLang, demo: boolean) {
   const h = Number(new Date().toLocaleString("en-GB", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }));
   if (lang.startsWith("ar")) return demo ? "مرحباً. النواة تعمل في وضع العرض التجريبي." : "مرحباً. كل الأنظمة تعمل. كيف أساعدك؟";
@@ -99,6 +102,11 @@ export default function BrainApp() {
   const [brain, setBrain] = useState<"auto" | "claude" | "hermes">("auto");
   const brainRef = useRef(brain);
   brainRef.current = brain;
+  const [statusForBrain, setStatusForBrain] = useState<boolean | null>(null);
+  useEffect(() => {
+    // Without a Claude key the choice is meaningless: always follow the server default (Hermes).
+    if (statusForBrain === false && brain !== "auto") setBrain("auto");
+  }, [statusForBrain, brain]);
   const [clock, setClock] = useState("");
   const [showLog, setShowLog] = useState(false);
   const [showSystems, setShowSystems] = useState(false);
@@ -131,6 +139,7 @@ export default function BrainApp() {
     setAccessIssue(null);
     const s = (await res.json()) as BrainStatus;
     setStatus(s);
+    setStatusForBrain(s.brains.claude.available);
     coreRef.current?.setConnectors(s.connectors);
     return s;
   }, [headers]);
@@ -173,8 +182,13 @@ export default function BrainApp() {
       push("BOOT  neural lattice ............ online");
       await new Promise((r) => setTimeout(r, 280));
       const s = await loadStatus();
-      push(`LINK  reasoning core ............ ${s ? (s.mode === "live" ? s.model : "DEMO MODE") : "unreachable"}`);
-      if (s) push(`      brains .................... Claude ${s.brains.claude.available ? "✓" : "— no key"} · Hermes ${s.brains.hermes.available ? "✓" : s.brains.hermes.reachable ? `— run: ollama pull ${s.brains.hermes.model}` : "— Ollama not running"}`);
+      push(`LINK  brain ..................... ${s ? (s.mode === "live" ? s.model : "DEMO MODE") : "unreachable"}`);
+      if (s) {
+        const h = s.brains.hermes;
+        push(`      accuracy core ............. ${h.model} ${h.available ? "✓" : h.reachable ? `— run: ollama pull ${h.model}` : "— Ollama not running"}`);
+        push(`      reasoning core ............ ${!h.thinking ? "off" : `${h.thinkModel} ${h.thinkReady ? "✓" : h.reachable ? `— run: ollama pull ${h.thinkModel}` : ""}`}`);
+        if (s.brains.claude.available) push(`      claude (optional) ......... ${s.brains.claude.model} ✓`);
+      }
       await new Promise((r) => setTimeout(r, 220));
       if (s) {
         push(`MEM   cortex .................... ${s.memory.facts} memories · ${s.memory.corrections} corrections`);
@@ -476,7 +490,13 @@ export default function BrainApp() {
             className={`jv-badge ${activeBrain === "demo" ? "is-demo" : "is-live"}`}
             title={activeBrain === "claude" ? `Claude · ${status?.brains.claude.model} · effort ${status?.effort} — most accurate` : activeBrain === "hermes" ? `Hermes · ${status?.brains.hermes.model} on ${status?.brains.hermes.endpoint} — free` : "No brain configured — local intents only"}
           >
-            {status ? (activeBrain === "demo" ? "DEMO MODE" : `LIVE · ${activeBrain === "hermes" ? status.brains.hermes.model : status.brains.claude.model}`) : "OFFLINE"}
+            {status
+              ? activeBrain === "demo"
+                ? "DEMO MODE"
+                : activeBrain === "hermes"
+                  ? `LIVE · ${status.brains.hermes.thinking && status.brains.hermes.thinkModel !== status.brains.hermes.model ? `${shortName(status.brains.hermes.thinkModel)} → ${shortName(status.brains.hermes.model)}` : `${shortName(status.brains.hermes.model)}${status.brains.hermes.thinking ? " · dual core" : ""}`}`
+                  : `LIVE · ${status.brains.claude.model}`
+              : "OFFLINE"}
           </span>
           <span className="jv-clock">{clock} CAI</span>
           <nav className="jv-modules" aria-label="Modules">
@@ -628,6 +648,7 @@ export default function BrainApp() {
           </button>
           <input ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} placeholder={voiceOk ? "Speak, or type a command…  ( / )" : "Type a command…"} dir="auto" aria-label="Command" />
           <div className="jv-toggles">
+            {status?.brains.claude.available && (
             <button
               type="button"
               className="jv-brain"
@@ -636,8 +657,9 @@ export default function BrainApp() {
               title="Brain: Auto (Claude if available, Hermes otherwise) · Claude (most accurate) · Hermes (free, on this machine)"
             >
               {brain === "auto" ? "Auto" : brain === "claude" ? "Claude" : "Hermes"}
-              <i>{brain === "auto" ? (activeBrain === "demo" ? "demo" : activeBrain) : brain === "claude" ? "best" : "free"}</i>
+              <i>{brain === "auto" ? (activeBrain === "demo" ? "demo" : activeBrain) : brain === "claude" ? "paid" : "free"}</i>
             </button>
+            )}
             <button type="button" onClick={() => setMode((m) => (m === "wake" ? "open" : "wake"))} title="Wake word: only respond to “Jarvis…”. Conversation: respond to everything.">
               {mode === "wake" ? "Wake word" : "Conversation"}
             </button>

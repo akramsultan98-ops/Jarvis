@@ -7,7 +7,8 @@ import { demoThink } from "./demo.ts";
 /**
  * Chooses the brain for a request and fails over:
  *  - "claude" (most accurate) when Anthropic credentials exist, "hermes" (free, local) when Ollama serves it;
- *  - "auto" follows JARVIS_PROVIDER, otherwise Claude first, then Hermes, then the scripted demo;
+ *  - "auto" follows JARVIS_PROVIDER (default: Hermes — free and local); provider "auto" means Claude first,
+ *    then Hermes; with no brain reachable the scripted demo answers;
  *  - if Claude fails before saying anything (rejected key, network down, rate limit) and Hermes is up,
  *    the same question is answered by Hermes, with a notice — the user is never left without an answer.
  */
@@ -16,7 +17,7 @@ export type BrainRequest = "auto" | "claude" | "hermes";
 
 export function pickBrain(cfg: BrainConfig, requested: BrainRequest, hermesUp: boolean): BrainKind {
   const want = requested === "auto" ? cfg.provider : requested;
-  if (want === "hermes") return hermesUp || !cfg.live ? "hermes" : "claude";
+  if (want === "hermes") return hermesUp ? "hermes" : cfg.live ? "claude" : "demo";
   if (want === "claude") return cfg.live ? "claude" : hermesUp ? "hermes" : "demo";
   return cfg.live ? "claude" : hermesUp ? "hermes" : "demo";
 }

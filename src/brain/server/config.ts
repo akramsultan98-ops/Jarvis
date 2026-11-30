@@ -28,14 +28,19 @@ export type BrainId = "claude" | "hermes";
 export interface HermesConfig {
   /** OpenAI-compatible endpoint: Ollama (default, local & free), LM Studio, OpenRouter, Nous API… */
   baseUrl: string;
+  /** Accuracy core: executes — calls tools, checks facts, writes the answer. */
   model: string;
+  /** Reasoning core: plans only — never calls tools, never answers the user. */
+  thinkModel: string;
+  /** Run the reasoning core before the accuracy core (HERMES_THINK=off to skip it). */
+  think: boolean;
   apiKey: string | null;
 }
 
 export interface BrainConfig {
   /** Claude credentials are configured. */
   live: boolean;
-  /** Which brain answers when the user has not picked one: auto = Claude if configured, else Hermes. */
+  /** Which brain answers when the user has not picked one (default hermes; auto = Claude if configured, else Hermes). */
   provider: "auto" | BrainId;
   hermes: HermesConfig;
   model: string;
@@ -83,10 +88,12 @@ export function loadConfig(env: Env = process.env): BrainConfig {
   const effort = (EFFORTS as readonly string[]).includes(env.JARVIS_EFFORT ?? "") ? (env.JARVIS_EFFORT as Effort) : "medium";
   return {
     live: Boolean(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN),
-    provider: env.JARVIS_PROVIDER === "claude" || env.JARVIS_PROVIDER === "hermes" ? env.JARVIS_PROVIDER : "auto",
+    provider: env.JARVIS_PROVIDER === "claude" || env.JARVIS_PROVIDER === "auto" ? env.JARVIS_PROVIDER : "hermes",
     hermes: {
       baseUrl: (isHttpsUrl(env.HERMES_BASE_URL) ? env.HERMES_BASE_URL : "http://127.0.0.1:11434/v1").replace(/\/+$/, ""),
       model: env.HERMES_MODEL?.trim() || "hermes3",
+      thinkModel: env.HERMES_THINK_MODEL?.trim() || env.HERMES_MODEL?.trim() || "hermes3",
+      think: env.HERMES_THINK !== "off" && env.HERMES_THINK !== "0",
       apiKey: env.HERMES_API_KEY?.trim() || null,
     },
     model: env.JARVIS_MODEL?.trim() || "claude-opus-5-5",
