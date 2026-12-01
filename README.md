@@ -70,6 +70,8 @@ NOTION_TOKEN=ntn_...          # internal integration; share pages/databases with
 
 Then JARVIS can list your projects, summarise a repository's activity, search issues and PRs, search and read Notion pages.
 
+**Outlook (company mail & calendar) through n8n.** The n8n workflow *JARVIS · Outlook bridge (read-only)* uses the Outlook sign-in already in your n8n and answers JARVIS on a webhook protected by a shared secret — it can read the inbox, search mail and list upcoming meetings; it never sends, moves or deletes. With `N8N_OUTLOOK_URL` + `N8N_WEBHOOK_SECRET` set, JARVIS gets `email_inbox`, `email_search` and `calendar_upcoming`, and *Needs you* adds unread important/flagged mail and meetings starting in the next three hours. With `N8N_BASE_URL` + `N8N_API_KEY`, it also lists your automations and warns about workflows that failed in the last 24 hours.
+
 **Voice:** JARVIS prefers a calm British male natural voice (Edge: Ryan or Thomas; Arabic: Shakir). Pick any voice and speed under ⚙ in the command bar.
 
 ### Start

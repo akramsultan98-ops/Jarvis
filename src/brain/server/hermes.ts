@@ -219,7 +219,7 @@ export async function hermesStatus(cfg: BrainConfig): Promise<HermesHealth> {
 
 const HERMES_NOTE = `
 
-This session runs on Hermes (an open model by Nous Research). Web search and mail/calendar connectors are not available in this mode — if a question needs them, say so plainly. Call tools with the provided function interface; never print raw JSON to the user.`;
+This session runs on Hermes (an open model by Nous Research). Web search is not available in this mode — if a question needs it, say so plainly. Use only the tools listed; if a connector the question needs is not among them, say it is not connected yet. Call tools with the provided function interface; never print raw JSON to the user.`;
 
 const PLANNER = `You are the reasoning core of JARVIS, a personal AI system. You think; you never act and you never talk to the user. A second model, the accuracy core, will execute your plan with tools and write the reply.
 

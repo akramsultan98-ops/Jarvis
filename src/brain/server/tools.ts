@@ -6,6 +6,8 @@ import { MemoryStore } from "./memory.ts";
 import { loadKnowledge, searchKnowledge } from "./knowledge.ts";
 import { GitHub } from "./connectors/github.ts";
 import { Notion } from "./connectors/notion.ts";
+import { Outlook } from "./connectors/outlook.ts";
+import { N8n } from "./connectors/n8n.ts";
 
 /**
  * The brain's hands. Every tool is a deterministic function with a validated input — the model decides
@@ -46,6 +48,11 @@ const schemas = {
   notion_search: z.object({ query: z.string().max(300), limit: z.number().int().min(1).max(25).optional() }),
   notion_read_page: z.object({ page: z.string().min(8).max(300) }),
   needs_attention: z.object({}),
+  email_inbox: z.object({ limit: z.number().int().min(1).max(50).optional(), days: z.number().int().min(1).max(30).optional(), include_read: z.boolean().optional() }),
+  email_search: z.object({ query: z.string().min(1).max(200), limit: z.number().int().min(1).max(50).optional() }),
+  calendar_upcoming: z.object({ hours: z.number().int().min(1).max(168).optional() }),
+  n8n_workflows: z.object({}),
+  n8n_failures: z.object({ hours: z.number().int().min(1).max(168).optional() }),
 } as const;
 
 type ToolName = keyof typeof schemas;
@@ -143,6 +150,29 @@ export function toolDefinitions(cfg: BrainConfig): Anthropic.Beta.BetaToolUnion[
       def("notion_read_page", "Read one Notion page (properties and text) by id or link.", { type: "object", properties: { page: { type: "string", description: "Page id or notion.so link" } }, required: ["page"] }),
     );
   }
+  if (cfg.outlook) {
+    tools.push(
+      def("email_inbox", "The user's company Outlook inbox (read-only): recent unread messages with sender, subject, importance, flag and a short preview. Set include_read to see read mail too.", {
+        type: "object",
+        properties: { limit: { type: "integer", minimum: 1, maximum: 50 }, days: { type: "integer", minimum: 1, maximum: 30 }, include_read: { type: "boolean" } },
+      }),
+      def("email_search", "Search the user's Outlook mail (subject, sender, body) — e.g. a client name, an RFQ number, a hotel.", {
+        type: "object",
+        properties: { query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 50 } },
+        required: ["query"],
+      }),
+      def("calendar_upcoming", "The user's Outlook calendar for the next hours (default 24): meetings with time, place and organizer. Times are UTC — convert to the user's time zone.", {
+        type: "object",
+        properties: { hours: { type: "integer", minimum: 1, maximum: 168 } },
+      }),
+    );
+  }
+  if (cfg.n8n) {
+    tools.push(
+      def("n8n_workflows", "List the user's n8n automations and whether each is active.", { type: "object", properties: {} }),
+      def("n8n_failures", "n8n automations that failed recently (default last 24 hours), with links to the failed runs.", { type: "object", properties: { hours: { type: "integer", minimum: 1, maximum: 168 } } }),
+    );
+  }
   tools.push(def("needs_attention", "What needs the user's attention right now across their tasks, GitHub and Notion: overdue or due tasks, review requests, failing CI, stale issues. Use for 'what am I missing', 'what should I do now', daily briefings.", { type: "object", properties: {} }));
   if (cfg.web) {
     tools.push({ type: "web_search_20260209", name: "web_search", max_uses: 5 });
@@ -161,6 +191,8 @@ export function connectorFor(name: string, input: unknown): string {
   if (name === "connector_request" && typeof input === "object" && input && "connector" in input) return String((input as { connector: unknown }).connector);
   if (name.startsWith("github_")) return "github";
   if (name.startsWith("notion_")) return "notion";
+  if (name.startsWith("email_") || name === "calendar_upcoming") return "mail";
+  if (name.startsWith("n8n_")) return "n8n";
   if (name === "system_status" || name === "open_link" || name === "needs_attention") return "core";
   return name;
 }
@@ -184,7 +216,8 @@ export async function connectorCatalog(cfg: BrainConfig): Promise<ConnectorInfo[
   list.push(cfg.notionToken ? { id: "notion", label: "Notion", kind: "http", status: "online", detail: "Pages & databases (read-only)" } : { id: "notion", label: "Notion", kind: "http", status: "needs-setup", detail: "Set NOTION_TOKEN" });
   if (!cfg.httpConnectors.some((c) => c.id === "eventops")) list.push({ id: "eventops", label: "EventOps", kind: "http", status: "needs-setup", detail: "Add to JARVIS_HTTP_CONNECTORS" });
   for (const s of cfg.mcpServers) list.push({ id: s.name, label: s.name, kind: "mcp", status: cfg.live ? "online" : "needs-setup", detail: `MCP · ${new URL(s.url).host}` });
-  if (!cfg.mcpServers.length) list.push({ id: "mail", label: "Email", kind: "mcp", status: "needs-setup", detail: "Coming next" });
+  list.push(cfg.outlook ? { id: "mail", label: "Outlook", kind: "http", status: "online", detail: "Mail & calendar via n8n (read-only)" } : { id: "mail", label: "Outlook", kind: "http", status: "needs-setup", detail: "Set N8N_OUTLOOK_URL + N8N_WEBHOOK_SECRET" });
+  list.push(cfg.n8n ? { id: "n8n", label: "n8n", kind: "http", status: "online", detail: "Automations & failures" } : { id: "n8n", label: "n8n", kind: "http", status: "needs-setup", detail: "Set N8N_BASE_URL + N8N_API_KEY" });
   return list;
 }
 
@@ -297,6 +330,33 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
       }
       const r = await no.readPage(String(input.page));
       return { content: json(r), summary: r.title.slice(0, 40) };
+    }
+    case "email_inbox":
+    case "email_search":
+    case "calendar_upcoming": {
+      if (!cfg.outlook) return { content: json({ error: "NOT_CONFIGURED", howTo: "Set N8N_OUTLOOK_URL and N8N_WEBHOOK_SECRET in .env.local" }), summary: "not configured" };
+      const ol = new Outlook(cfg.outlook.url, cfg.outlook.secret);
+      if (name === "email_inbox") {
+        const r = await ol.inbox({ limit: Number(input.limit ?? 20), days: Number(input.days ?? 3), unreadOnly: !input.include_read });
+        return { content: json({ messages: r }), summary: `${r.length} emails` };
+      }
+      if (name === "email_search") {
+        const r = await ol.search(String(input.query), Number(input.limit ?? 15));
+        return { content: json({ messages: r }), summary: `${r.length} emails` };
+      }
+      const r = await ol.calendar(Number(input.hours ?? 24));
+      return { content: json({ timezoneOfTimes: "UTC", userTimezone: cfg.timezone, events: r }), summary: `${r.length} meetings` };
+    }
+    case "n8n_workflows":
+    case "n8n_failures": {
+      if (!cfg.n8n) return { content: json({ error: "NOT_CONFIGURED", howTo: "Set N8N_BASE_URL and N8N_API_KEY in .env.local" }), summary: "not configured" };
+      const n = new N8n(cfg.n8n.baseUrl, cfg.n8n.apiKey);
+      if (name === "n8n_workflows") {
+        const r = await n.workflows();
+        return { content: json({ workflows: r }), summary: `${r.length} workflows` };
+      }
+      const r = await n.failures(Number(input.hours ?? 24));
+      return { content: json({ failures: r }), summary: `${r.length} failing` };
     }
     case "needs_attention": {
       const { gatherAttention } = await import("./attention.ts");

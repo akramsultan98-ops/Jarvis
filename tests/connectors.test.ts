@@ -117,3 +117,63 @@ test("work tools appear only when their token is set, and say how to connect oth
   assert.match((await runTool("github_repos", {}, ctx)).content, /GITHUB_TOKEN/);
   assert.match((await runTool("notion_search", { query: "x" }, ctx)).content, /NOTION_TOKEN/);
 });
+
+test("Outlook bridge: sends the shared secret, reads mail and calendar, explains bridge problems", async () => {
+  const { Outlook, outlookAttention, eventTime } = await import("../src/brain/server/connectors/outlook.ts");
+  const seen: Array<{ body: string; key: string }> = [];
+  const fn = (async (_url: string | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { action: string };
+    seen.push({ body: body.action, key: (init?.headers as Record<string, string>)["x-jarvis-key"] });
+    const items = body.action === "calendar" ? [{ id: "e1", subject: "Client call", start: "2026-12-01T10:30:00.0000000", end: "2026-12-01T11:00:00.0000000", timeZone: "UTC", location: "Teams", organizer: "Sara", online: true, joinUrl: "https://teams.example/join", link: "" }] : [{ id: "m1", from: "Sara", fromAddress: "s@x.com", subject: "RFQ", received: "2026-12-01T08:00:00Z", isRead: false, importance: "high", flagged: false, hasAttachments: true, preview: "please quote", link: "https://outlook/m1" }];
+    return new Response(JSON.stringify({ ok: true, kind: body.action, count: items.length, items }), { status: 200 });
+  }) as typeof fetch;
+  const ol = new Outlook("https://n8n.example/webhook/jarvis-outlook", "s3cret", { fetchFn: fn });
+  assert.equal((await ol.inbox()).length, 1);
+  assert.equal((await ol.calendar(6))[0].subject, "Client call");
+  assert.deepEqual(seen.map((s) => [s.body, s.key]), [["inbox", "s3cret"], ["calendar", "s3cret"]]);
+  // calendar times without a zone are UTC
+  assert.equal(eventTime("2026-12-01T10:30:00.0000000", "UTC"), Date.parse("2026-12-01T10:30:00Z"));
+  const items = await ol.attention(NOW); // NOW = 10:00Z → meeting in 30 min
+  assert.deepEqual(items.map((i) => [i.kind, i.detail.split(" ·")[0]]), [["mail", "unread"], ["meeting", "in 30 min"]]);
+  assert.ok(items.find((i) => i.kind === "meeting")!.priority >= 86);
+  // read mail, normal unflagged mail and far-away meetings are not flagged
+  assert.equal(outlookAttention([{ id: "x", from: "a", fromAddress: "", subject: "s", received: "2026-12-01T08:00:00Z", isRead: false, importance: "normal", flagged: false, hasAttachments: false, preview: "", link: "" }], [], NOW).length, 0);
+  const refused = new Outlook("https://n8n.example/x", "bad", { fetchFn: (async () => new Response("", { status: 401 })) as typeof fetch });
+  await assert.rejects(refused.inbox(), /N8N_WEBHOOK_SECRET/);
+  const inactive = new Outlook("https://n8n.example/x", "k", { fetchFn: (async () => new Response("", { status: 404 })) as typeof fetch });
+  await assert.rejects(inactive.inbox(), /publish/);
+});
+
+test("n8n: failures in the last 24h grouped per workflow, with names and links", async () => {
+  const { N8n } = await import("../src/brain/server/connectors/n8n.ts");
+  const f = fakeFetch([
+    [/\/executions\?status=error/, { data: [
+      { id: "11", workflowId: "w1", startedAt: "2026-12-01T09:00:00Z" },
+      { id: "10", workflowId: "w1", startedAt: "2026-12-01T07:00:00Z" },
+      { id: "9", workflowId: "w2", startedAt: "2026-11-28T07:00:00Z" },
+    ] }],
+    [/\/workflows/, { data: [{ id: "w1", name: "Procurement Monitor", active: true, updatedAt: "2026-11-01T00:00:00Z" }] }],
+  ]);
+  const r = await new N8n("https://n8n.example/", "key", { fetchFn: f.fn }).failures(24, NOW);
+  assert.deepEqual(r, [{ workflowId: "w1", workflow: "Procurement Monitor", failures: 2, lastAt: "2026-12-01T09:00:00Z", url: "https://n8n.example/workflow/w1/executions/11" }]);
+  assert.equal(f.calls[0].headers["x-n8n-api-key"], "key");
+});
+
+test("mail and n8n show up in the attention report and as tools only when configured", async () => {
+  const dataDir = tmp();
+  const cfg = loadConfig({ JARVIS_DATA_DIR: dataDir, N8N_OUTLOOK_URL: "https://n8n.example/webhook/jarvis-outlook", N8N_WEBHOOK_SECRET: "k", N8N_BASE_URL: "https://n8n.example", N8N_API_KEY: "a" });
+  const r = await gatherAttention(cfg, new MemoryStore(dataDir), {
+    fresh: true,
+    now: new Date(NOW),
+    deps: {
+      outlook: () => ({ attention: async () => [{ id: "meeting-1", kind: "meeting", title: "Meeting: Client call", detail: "in 10 min", url: "https://teams", priority: 93 }] }),
+      n8n: () => ({ failures: async () => [{ workflowId: "w1", workflow: "Procurement Monitor", failures: 3, lastAt: "2026-12-01T09:00:00Z", url: "https://n8n/x" }] }),
+    },
+  });
+  assert.deepEqual(r.items.map((i) => i.source), ["mail", "n8n"]);
+  assert.match(r.items[0].ask, /Brief me for this meeting/);
+  const names = toolDefinitions(cfg).map((t) => ("name" in t ? t.name : t.type));
+  for (const n of ["email_inbox", "email_search", "calendar_upcoming", "n8n_workflows", "n8n_failures"]) assert.ok(names.includes(n), n);
+  assert.ok(!toolDefinitions(loadConfig({})).some((t) => "name" in t && t.name === "email_inbox"));
+  assert.equal(loadConfig({ N8N_OUTLOOK_URL: "http://evil.example/x", N8N_WEBHOOK_SECRET: "k" }).outlook, null, "the secret is never sent over plain http to another machine");
+});
