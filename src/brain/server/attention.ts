@@ -71,7 +71,7 @@ let cache: { at: number; key: string; report: AttentionReport } | null = null;
 export interface AttentionDeps {
   github?: (token: string) => { attention(now?: number): Promise<Array<{ id: string; kind: string; title: string; detail: string; url: string; ageDays: number }>> };
   notion?: (token: string) => { attention(today?: string): Promise<Array<{ id: string; title: string; detail: string; url: string; overdueDays: number }>> };
-  outlook?: (url: string, secret: string) => { attention(now?: number): Promise<Array<{ id: string; kind: string; title: string; detail: string; url: string; priority: number }>> };
+  outlook?: (url: string, secret: string) => { attention(now?: number): Promise<{ items: Array<{ id: string; kind: string; title: string; detail: string; url: string; priority: number }>; problems: string[] }> };
   n8n?: (base: string, key: string) => { failures(hours?: number, now?: number): Promise<Array<{ workflowId: string; workflow: string; failures: number; lastAt: string; url: string }>> };
 }
 
@@ -125,7 +125,7 @@ export async function gatherAttention(cfg: BrainConfig, memory: MemoryStore, opt
     const ol = (opts.deps?.outlook ?? ((u: string, s: string) => new Outlook(u, s)))(cfg.outlook.url, cfg.outlook.secret);
     jobs.push(
       ol.attention(now.getTime()).then(
-        (list) => {
+        ({ items: list, problems }) => {
           for (const m of list)
             items.push({
               id: m.id,
@@ -136,7 +136,7 @@ export async function gatherAttention(cfg: BrainConfig, memory: MemoryStore, opt
               priority: m.priority,
               ask: m.kind === "meeting" ? `Brief me for this meeting: ${m.title} (${m.detail}). What do I need to know or prepare?` : `Summarise this email and suggest a reply I can review (do not send anything): ${m.title}`,
             });
-          sources.push({ name: "mail", ok: true });
+          sources.push(problems.length ? { name: "mail", ok: false, error: problems.join(" · ").slice(0, 200) } : { name: "mail", ok: true });
         },
         (err: Error) => void sources.push({ name: "mail", ok: false, error: err.message.slice(0, 160) }),
       ),

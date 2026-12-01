@@ -111,6 +111,8 @@ export class Outlook {
     }
     const reason = j.error ?? j.message ?? text.slice(0, 160);
     if (/reconnect|refresh token|revoked/i.test(reason)) throw new Error("Outlook sign-in in n8n expired — open n8n → Credentials → Microsoft Outlook account → Reconnect");
+    if (/forbidden|403|access ?denied|insufficient/i.test(reason))
+      throw new Error(body.action === "calendar" ? "Outlook calendar access denied — the Outlook sign-in in n8n has no calendar permission (Calendars.Read)" : "Outlook mail access denied — the Outlook sign-in in n8n has no mail permission (Mail.Read)");
     if (!res.ok || j.ok === false) throw new Error(`n8n bridge ${res.status}: ${reason}`);
     return (j.items ?? ([] as unknown)) as T;
   }
@@ -127,8 +129,11 @@ export class Outlook {
     return this.call<EventItem[]>({ action: "calendar", hours });
   }
 
-  async attention(now = Date.now()): Promise<OutlookAttention[]> {
-    const [mail, events] = await Promise.all([this.inbox({ limit: 40, days: 3 }), this.calendar(6)]);
-    return outlookAttention(mail, events, now);
+  /** Mail and calendar are checked independently: one failing (e.g. no calendar permission) never hides the other. */
+  async attention(now = Date.now()): Promise<{ items: OutlookAttention[]; problems: string[] }> {
+    const [mail, events] = await Promise.allSettled([this.inbox({ limit: 40, days: 3 }), this.calendar(6)]);
+    if (mail.status === "rejected" && events.status === "rejected") throw mail.reason;
+    const problems = [mail, events].filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => String((r.reason as Error)?.message ?? r.reason));
+    return { items: outlookAttention(mail.status === "fulfilled" ? mail.value : [], events.status === "fulfilled" ? events.value : [], now), problems };
   }
 }

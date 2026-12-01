@@ -133,7 +133,7 @@ test("Outlook bridge: sends the shared secret, reads mail and calendar, explains
   assert.deepEqual(seen.map((s) => [s.body, s.key]), [["inbox", "s3cret"], ["calendar", "s3cret"]]);
   // calendar times without a zone are UTC
   assert.equal(eventTime("2026-12-01T10:30:00.0000000", "UTC"), Date.parse("2026-12-01T10:30:00Z"));
-  const items = await ol.attention(NOW); // NOW = 10:00Z → meeting in 30 min
+  const { items } = await ol.attention(NOW); // NOW = 10:00Z → meeting in 30 min
   assert.deepEqual(items.map((i) => [i.kind, i.detail.split(" ·")[0]]), [["mail", "unread"], ["meeting", "in 30 min"]]);
   assert.ok(items.find((i) => i.kind === "meeting")!.priority >= 86);
   // read mail, normal unflagged mail and far-away meetings are not flagged
@@ -168,7 +168,7 @@ test("mail and n8n show up in the attention report and as tools only when config
     fresh: true,
     now: new Date(NOW),
     deps: {
-      outlook: () => ({ attention: async () => [{ id: "meeting-1", kind: "meeting", title: "Meeting: Client call", detail: "in 10 min", url: "https://teams", priority: 93 }] }),
+      outlook: () => ({ attention: async () => ({ items: [{ id: "meeting-1", kind: "meeting", title: "Meeting: Client call", detail: "in 10 min", url: "https://teams", priority: 93 }], problems: [] }) }),
       n8n: () => ({ failures: async () => [{ workflowId: "w1", workflow: "Procurement Monitor", failures: 3, lastAt: "2026-12-01T09:00:00Z", url: "https://n8n/x" }] }),
     },
   });
@@ -178,4 +178,18 @@ test("mail and n8n show up in the attention report and as tools only when config
   for (const n of ["email_inbox", "email_search", "calendar_upcoming", "n8n_workflows", "n8n_failures"]) assert.ok(names.includes(n), n);
   assert.ok(!toolDefinitions(loadConfig({})).some((t) => "name" in t && t.name === "email_inbox"));
   assert.equal(loadConfig({ N8N_OUTLOOK_URL: "http://evil.example/x", N8N_WEBHOOK_SECRET: "k" }).outlook, null, "the secret is never sent over plain http to another machine");
+});
+
+test("Outlook: a calendar without permission never hides mail, and the reason is explained", async () => {
+  const { Outlook } = await import("../src/brain/server/connectors/outlook.ts");
+  const fn = (async (_u: string | URL, init?: RequestInit) => {
+    const { action } = JSON.parse(String(init?.body)) as { action: string };
+    if (action === "calendar") return new Response(JSON.stringify({ ok: false, error: "Outlook: Forbidden - perhaps check your credentials?" }), { status: 502 });
+    return new Response(JSON.stringify({ ok: true, items: [{ id: "m1", from: "Sara", fromAddress: "", subject: "RFQ", received: "2026-12-01T08:00:00Z", isRead: false, importance: "high", flagged: false, hasAttachments: false, preview: "", link: "" }] }), { status: 200 });
+  }) as typeof fetch;
+  const ol = new Outlook("https://n8n.example/x", "k", { fetchFn: fn });
+  const r = await ol.attention(NOW);
+  assert.equal(r.items.length, 1, "mail still arrives");
+  assert.match(r.problems[0], /calendar access denied.*Calendars\.Read/);
+  await assert.rejects(ol.calendar(), /Calendars\.Read/);
 });
