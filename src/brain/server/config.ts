@@ -65,6 +65,8 @@ export interface BrainConfig {
   /** Outlook through the user's n8n bridge workflow, and n8n's own API. */
   outlook: { url: string; secret: string } | null;
   n8n: { baseUrl: string; apiKey: string } | null;
+  /** Folder where Cicada saves each meeting as Markdown (Settings › General › Save to folder). */
+  meetingsDir: string | null;
   allowPublic: boolean;
   userName: string | null;
   /** The user's name in Arabic script, for Arabic replies and greetings (e.g. أكرم). */
@@ -126,6 +128,7 @@ export function loadConfig(env: Env = process.env): BrainConfig {
     githubToken: env.GITHUB_TOKEN?.trim() || null,
     notionToken: env.NOTION_TOKEN?.trim() || null,
     outlook: isHttpsUrl(env.N8N_OUTLOOK_URL) && env.N8N_WEBHOOK_SECRET?.trim() ? { url: env.N8N_OUTLOOK_URL!.trim(), secret: env.N8N_WEBHOOK_SECRET.trim() } : null,
+    meetingsDir: env.JARVIS_MEETINGS_DIR?.trim() ? path.resolve(env.JARVIS_MEETINGS_DIR.trim()) : null,
     n8n: isHttpsUrl(env.N8N_BASE_URL) && env.N8N_API_KEY?.trim() ? { baseUrl: env.N8N_BASE_URL!.trim().replace(/\/+$/, ""), apiKey: env.N8N_API_KEY.trim() } : null,
     allowPublic: env.JARVIS_ALLOW_PUBLIC === "1",
     userName: env.JARVIS_USER_NAME?.trim() || null,

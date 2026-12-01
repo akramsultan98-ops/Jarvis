@@ -4,6 +4,7 @@ import { GitHub } from "./connectors/github.ts";
 import { Notion } from "./connectors/notion.ts";
 import { Outlook } from "./connectors/outlook.ts";
 import { N8n } from "./connectors/n8n.ts";
+import { meetingAttention } from "./connectors/meetings.ts";
 
 /**
  * The attention engine — JARVIS watching your back. It checks your task list, GitHub and Notion for what needs
@@ -14,7 +15,7 @@ import { N8n } from "./connectors/n8n.ts";
 
 export interface AttentionItem {
   id: string;
-  source: "tasks" | "github" | "notion" | "mail" | "n8n";
+  source: "tasks" | "github" | "notion" | "mail" | "n8n" | "meetings";
   title: string;
   detail: string;
   url?: string;
@@ -76,7 +77,7 @@ export interface AttentionDeps {
 }
 
 export async function gatherAttention(cfg: BrainConfig, memory: MemoryStore, opts: { fresh?: boolean; deps?: AttentionDeps; now?: Date } = {}): Promise<AttentionReport> {
-  const key = `${cfg.dataDir}|${cfg.githubToken ? 1 : 0}|${cfg.notionToken ? 1 : 0}|${cfg.outlook ? 1 : 0}|${cfg.n8n ? 1 : 0}`;
+  const key = `${cfg.dataDir}|${cfg.githubToken ? 1 : 0}|${cfg.notionToken ? 1 : 0}|${cfg.outlook ? 1 : 0}|${cfg.n8n ? 1 : 0}|${cfg.meetingsDir ? 1 : 0}`;
   if (!opts.fresh && cache && cache.key === key && Date.now() - cache.at < 5 * 60_000) return cache.report;
   const now = opts.now ?? new Date();
   const today = todayIn(cfg.timezone, now);
@@ -152,6 +153,17 @@ export async function gatherAttention(cfg: BrainConfig, memory: MemoryStore, opt
           sources.push({ name: "n8n", ok: true });
         },
         (err: Error) => void sources.push({ name: "n8n", ok: false, error: err.message.slice(0, 160) }),
+      ),
+    );
+  }
+  if (cfg.meetingsDir) {
+    jobs.push(
+      meetingAttention(cfg.meetingsDir, now.getTime()).then(
+        (list) => {
+          for (const t of list) items.push({ id: t.id, source: "meetings", title: t.title, detail: t.detail, priority: t.priority, ask: `Help me with this action item from the meeting "${t.meeting}": ${t.title}` });
+          sources.push({ name: "meetings", ok: true });
+        },
+        (err: Error) => void sources.push({ name: "meetings", ok: false, error: err.message.slice(0, 160) }),
       ),
     );
   }

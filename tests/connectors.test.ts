@@ -204,3 +204,32 @@ test("n8n: a workflow that ran successfully after its last failure has recovered
   ]);
   assert.deepEqual(await new N8n("https://n8n.example", "k", { fetchFn: f.fn }).failures(24, NOW), []);
 });
+
+test("Cicada meetings: reads the official export format, lists, searches and turns open to-dos into attention", async () => {
+  const { parseMeeting, openTodos, recentMeetings, readMeeting, searchMeetings, meetingAttention } = await import("../src/brain/server/connectors/meetings.ts");
+  const { writeFileSync } = await import("node:fs");
+  // frontmatter copied from Cicada's contract fixture (Tests/fixtures/folder-export/frontmatter.md)
+  const official = '---\ncicada: 1\nid: "20261106-140000"\ntitle: "产品路线评审"\nstarted: "2026-11-06T14:00:00+08:00"\nended: "2026-11-06T14:48:12+08:00"\nminutes: 48\nlanguages: ["en", "zh"]\nsource: "meeting"\nnotes: "final"\ntags: ["cicada"]\n---\n';
+  const m = parseMeeting("2026-11-06 1400 产品路线评审.md", official + "# x\n");
+  assert.deepEqual([m?.id, m?.title, m?.minutes, m?.languages, m?.notes], ["20261106-140000", "产品路线评审", 48, ["en", "zh"], "final"]);
+  assert.equal(parseMeeting("notes.md", "# Just a note\n"), null, "other Markdown files are ignored");
+
+  const dir = tmp();
+  const madrid = official.replace('"20261106-140000"', '"20261130-110000"').replace('"产品路线评审"', '"Madrid venue call"').replace('"2026-11-06T14:00:00+08:00"', '"2026-11-30T11:00:00+02:00"').replace('["en", "zh"]', '["es", "en"]');
+  writeFileSync(path.join(dir, "2026-11-30 1100 Madrid venue call.md"), `${madrid}## Notes\n\nSummary: stage size agreed.\n\n### To-dos\n\n- [ ] Send the stage drawing to Carlos (Akram)\n- [x] Confirm dates\n\n## Transcript\n\n[11:02] Carlos: El escenario es de 12 metros.\n`);
+  writeFileSync(path.join(dir, "2026-11-06 1400 产品路线评审.md"), `${official}## Notes\n\n### To-dos\n\n- [ ] Old item\n`);
+  writeFileSync(path.join(dir, "readme.md"), "not a meeting");
+  assert.deepEqual(openTodos(parseMeeting("x.md", `${madrid}- [ ] A\n- [x] B\n* [ ] C\n`)!), ["A", "C"]);
+  const recent = await recentMeetings(dir);
+  assert.deepEqual(recent.map((r) => r.title), ["Madrid venue call", "产品路线评审"]);
+  assert.equal(recent[0].openTodos, 1);
+  const read = await readMeeting(dir, "madrid");
+  assert.deepEqual(read?.todos, ["Send the stage drawing to Carlos (Akram)"]);
+  assert.match(read!.notes, /stage size agreed/);
+  assert.doesNotMatch(read!.notes, /El escenario/, "notes stop where the transcript starts");
+  assert.equal((await searchMeetings(dir, "escenario metros"))[0].title, "Madrid venue call");
+  const att = await meetingAttention(dir, Date.parse("2026-12-01T10:00:00Z"));
+  assert.deepEqual(att.map((a) => [a.title, a.detail]), [["Send the stage drawing to Carlos (Akram)", 'from "Madrid venue call" · yesterday']], "only last week's open items");
+  const names = toolDefinitions(loadConfig({ JARVIS_MEETINGS_DIR: dir })).map((t) => ("name" in t ? t.name : t.type));
+  assert.ok(names.includes("meetings_search") && names.includes("meeting_read"));
+});

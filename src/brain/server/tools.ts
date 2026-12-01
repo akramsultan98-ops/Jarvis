@@ -8,6 +8,7 @@ import { GitHub } from "./connectors/github.ts";
 import { Notion } from "./connectors/notion.ts";
 import { Outlook } from "./connectors/outlook.ts";
 import { N8n } from "./connectors/n8n.ts";
+import { readMeeting, recentMeetings, searchMeetings } from "./connectors/meetings.ts";
 
 /**
  * The brain's hands. Every tool is a deterministic function with a validated input — the model decides
@@ -52,6 +53,9 @@ const schemas = {
   email_search: z.object({ query: z.string().min(1).max(200), limit: z.number().int().min(1).max(50).optional() }),
   calendar_upcoming: z.object({ hours: z.number().int().min(1).max(168).optional() }),
   n8n_workflows: z.object({}),
+  meetings_recent: z.object({ limit: z.number().int().min(1).max(30).optional() }),
+  meeting_read: z.object({ meeting: z.string().min(1).max(300) }),
+  meetings_search: z.object({ query: z.string().min(1).max(300), limit: z.number().int().min(1).max(10).optional() }),
   n8n_failures: z.object({ hours: z.number().int().min(1).max(168).optional() }),
 } as const;
 
@@ -167,6 +171,24 @@ export function toolDefinitions(cfg: BrainConfig): Anthropic.Beta.BetaToolUnion[
       }),
     );
   }
+  if (cfg.meetingsDir) {
+    tools.push(
+      def("meetings_recent", "The user's recent meetings recorded by Cicada (Teams, Zoom or any call, in any language): title, start time, languages spoken, length, open action items.", {
+        type: "object",
+        properties: { limit: { type: "integer", minimum: 1, maximum: 30 } },
+      }),
+      def("meeting_read", "Read one recorded meeting: its notes (summary, conclusions, action items) and the start of the transcript. Give the meeting's id, file name or part of its title.", {
+        type: "object",
+        properties: { meeting: { type: "string" } },
+        required: ["meeting"],
+      }),
+      def("meetings_search", "Search all recorded meetings (notes and transcripts) for a topic, client, name or decision.", {
+        type: "object",
+        properties: { query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 10 } },
+        required: ["query"],
+      }),
+    );
+  }
   if (cfg.n8n) {
     tools.push(
       def("n8n_workflows", "List the user's n8n automations and whether each is active.", { type: "object", properties: {} }),
@@ -193,6 +215,7 @@ export function connectorFor(name: string, input: unknown): string {
   if (name.startsWith("notion_")) return "notion";
   if (name.startsWith("email_") || name === "calendar_upcoming") return "mail";
   if (name.startsWith("n8n_")) return "n8n";
+  if (name.startsWith("meeting")) return "meetings";
   if (name === "system_status" || name === "open_link" || name === "needs_attention") return "core";
   return name;
 }
@@ -217,6 +240,7 @@ export async function connectorCatalog(cfg: BrainConfig): Promise<ConnectorInfo[
   if (!cfg.httpConnectors.some((c) => c.id === "eventops")) list.push({ id: "eventops", label: "EventOps", kind: "http", status: "needs-setup", detail: "Add to JARVIS_HTTP_CONNECTORS" });
   for (const s of cfg.mcpServers) list.push({ id: s.name, label: s.name, kind: "mcp", status: cfg.live ? "online" : "needs-setup", detail: `MCP · ${new URL(s.url).host}` });
   list.push(cfg.outlook ? { id: "mail", label: "Outlook", kind: "http", status: "online", detail: "Mail & calendar via n8n (read-only)" } : { id: "mail", label: "Outlook", kind: "http", status: "needs-setup", detail: "Set N8N_OUTLOOK_URL + N8N_WEBHOOK_SECRET" });
+  list.push(cfg.meetingsDir ? { id: "meetings", label: "Meetings", kind: "knowledge", status: "online", detail: "Cicada records (any language)" } : { id: "meetings", label: "Meetings", kind: "knowledge", status: "needs-setup", detail: "Set JARVIS_MEETINGS_DIR (Cicada › Save to folder)" });
   list.push(cfg.n8n ? { id: "n8n", label: "n8n", kind: "http", status: "online", detail: "Automations & failures" } : { id: "n8n", label: "n8n", kind: "http", status: "needs-setup", detail: "Set N8N_BASE_URL + N8N_API_KEY" });
   return list;
 }
@@ -346,6 +370,21 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
       }
       const r = await ol.calendar(Number(input.hours ?? 24));
       return { content: json({ timezoneOfTimes: "UTC", userTimezone: cfg.timezone, events: r }), summary: `${r.length} meetings` };
+    }
+    case "meetings_recent":
+    case "meeting_read":
+    case "meetings_search": {
+      if (!cfg.meetingsDir) return { content: json({ error: "NOT_CONFIGURED", howTo: "Install Cicada, turn on Settings › General › Save to folder, and set JARVIS_MEETINGS_DIR to that folder" }), summary: "not configured" };
+      if (name === "meetings_recent") {
+        const r = await recentMeetings(cfg.meetingsDir, Number(input.limit ?? 10));
+        return { content: json({ meetings: r }), summary: `${r.length} meetings` };
+      }
+      if (name === "meeting_read") {
+        const r = await readMeeting(cfg.meetingsDir, String(input.meeting));
+        return { content: json(r ?? { error: "No matching meeting" }), summary: r ? r.title.slice(0, 40) : "no match" };
+      }
+      const r = await searchMeetings(cfg.meetingsDir, String(input.query), Number(input.limit ?? 5));
+      return { content: json({ results: r }), summary: `${r.length} meetings` };
     }
     case "n8n_workflows":
     case "n8n_failures": {
