@@ -107,7 +107,6 @@ export default function BrainApp() {
   const [interim, setInterim] = useState("");
   const [stage, setStage] = useState<Stage | null>(null);
   const [stagesDone, setStagesDone] = useState<Set<Stage>>(new Set());
-  const [thought, setThought] = useState("");
   const [input, setInput] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const [mode, setMode] = useState<"wake" | "open">("wake");
@@ -354,7 +353,6 @@ export default function BrainApp() {
       setTurns((ts) => [...ts.filter((t) => !t.pending), user, reply]);
       setBusy(true);
       setInterim("");
-      setThought("");
       setStage("capture");
       setStagesDone(new Set<Stage>(["capture"]));
 
@@ -368,7 +366,6 @@ export default function BrainApp() {
             markStage(e.stage);
             break;
           case "thinking":
-            setThought((t) => (t + e.text).slice(-320));
             patchTurn(reply.id, (t) => ({ ...t, thought: (t.thought + e.text).slice(-4000) }));
             break;
           case "tool":
@@ -651,11 +648,18 @@ export default function BrainApp() {
                 ))}
               </ul>
             )}
-            {attention?.sources.filter((s) => !s.ok).map((s) => (
-              <p key={s.name} className="jv-warn">
-                {s.name}: {s.error}
-              </p>
-            ))}
+            {attention && attention.sources.some((s) => !s.ok) && (
+              <details className="jv-setup">
+                <summary>Not connected: {attention.sources.filter((s) => !s.ok).map((s) => s.name).join(", ")}</summary>
+                {attention.sources
+                  .filter((s) => !s.ok)
+                  .map((s) => (
+                    <p key={s.name}>
+                      {s.name}: {s.error}
+                    </p>
+                  ))}
+              </details>
+            )}
             <button type="button" className="jv-link" onClick={() => void loadAttention(true)}>
               Refresh ↻
             </button>
@@ -763,7 +767,6 @@ export default function BrainApp() {
       {/* thought trace + caption */}
       <div className="jv-center" aria-live="polite">
         <div className="jv-state">{coreState === "idle" ? (phase === "live" ? (mode === "wake" ? "SAY “JARVIS”" : "LISTENING FREELY") : "STANDBY") : coreState.toUpperCase()}</div>
-        {busy && thought && <div className="jv-thought">{thought}</div>}
         {caption && (
           <div className="jv-caption" dir="auto">
             {caption}

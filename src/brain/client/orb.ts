@@ -44,7 +44,7 @@ float snoise(vec3 v){
 const C = {
   cyan: new THREE.Color("#38e8ff"),
   blue: new THREE.Color("#3a63ff"),
-  magenta: new THREE.Color("#ff3fd8"),
+  magenta: new THREE.Color("#5f7dff"),
   pink: new THREE.Color("#ff5aa8"),
   violet: new THREE.Color("#8b5cff"),
   amber: new THREE.Color("#ffb347"),
@@ -227,7 +227,7 @@ export class NeuralCore {
     this.sats = list.map((info, i) => {
       const angle = (i / list.length) * Math.PI * 2;
       const color = info.status === "online" ? C.cyan : info.status === "needs-setup" ? C.amber : C.grey;
-      const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.055, 2), new THREE.MeshBasicMaterial({ color: color.clone().multiplyScalar(info.status === "online" ? 1.6 : info.status === "needs-setup" ? 0.32 : 0.25) }));
+      const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.055, 2), new THREE.MeshBasicMaterial({ color: color.clone().multiplyScalar(info.status === "online" ? 1.6 : info.status === "needs-setup" ? 0.1 : 0.25) }));
       const beamMat = new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
@@ -613,20 +613,20 @@ export class NeuralCore {
     this.updateEqualiser(t);
 
     this.synapseMat.uniforms.uTime.value = t;
-    this.synapseMat.uniforms.uSpeed.value = 0.35 + this.w.think * 1.4 + this.w.speak * 0.4;
-    this.synapseMat.uniforms.uDensity.value = 0.22 + this.w.think * 0.65 + this.level * 0.3;
+    this.synapseMat.uniforms.uSpeed.value = 0.25 + this.w.think * 0.5 + this.w.speak * 0.2;
+    this.synapseMat.uniforms.uDensity.value = 0.16 + this.w.think * 0.25 + this.level * 0.15;
     this.synapseMat.uniforms.uBase.value = 0.05 + this.w.think * 0.06;
     this.neuronMat.uniforms.uTime.value = t;
     this.neuronMat.uniforms.uThink.value = this.w.think;
     this.traceMat.uniforms.uTime.value = t;
-    this.traceMat.uniforms.uSpeed.value = 0.25 + this.w.think * 0.6;
-    this.traceMat.uniforms.uDensity.value = 0.35 + this.w.think * 0.5;
+    this.traceMat.uniforms.uSpeed.value = 0.2 + this.w.think * 0.25;
+    this.traceMat.uniforms.uDensity.value = 0.25 + this.w.think * 0.2;
     this.beamMat.uniforms.uTime.value = t;
-    this.beamMat.uniforms.uGain.value = 0.4 + this.w.think * 0.6 + this.level * 0.5;
+    this.beamMat.uniforms.uGain.value = 0.35 + this.w.think * 0.25 + this.level * 0.3;
     // keep the core luminous but never blown out to white by a loud room
-    this.bloom.strength = Math.min(1.55, 0.9 + this.level * 0.3 + this.w.think * 0.22 + this.w.wake * 0.45);
+    this.bloom.strength = Math.min(1.2, 0.8 + this.level * 0.2 + this.w.think * 0.1 + this.w.wake * 0.3);
 
-    this.core.rotation.y += dt * (0.08 + this.w.think * 0.25);
+    this.core.rotation.y += dt * (0.06 + this.w.think * 0.08);
     this.core.rotation.x = Math.sin(t * 0.21) * 0.08;
     this.orbit.rotation.y += dt * 0.06;
     this.dust.rotation.y += dt * 0.008;
@@ -645,7 +645,7 @@ export class NeuralCore {
       s.flash = Math.max(0, s.flash - dt * 0.8);
       const a = s.angle;
       s.mesh.position.set(Math.cos(a) * 2.2, Math.sin(t * 0.8 + a * 3) * 0.04, Math.sin(a) * 2.2);
-      s.mesh.scale.setScalar(1 + s.flash * 1.8 + (s.info.status === "online" ? Math.sin(t * 2 + a) * 0.08 : 0));
+      s.mesh.scale.setScalar((s.info.status === "online" ? 1 : 0.7) + s.flash * 1.8 + (s.info.status === "online" ? Math.sin(t * 2 + a) * 0.05 : 0));
       const pos = s.beam.geometry.getAttribute("position") as THREE.BufferAttribute;
       pos.setXYZ(0, s.mesh.position.x, s.mesh.position.y, s.mesh.position.z);
       pos.setXYZ(1, 0, 0, 0);
