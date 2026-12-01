@@ -140,6 +140,8 @@ test("Outlook bridge: sends the shared secret, reads mail and calendar, explains
   assert.equal(outlookAttention([{ id: "x", from: "a", fromAddress: "", subject: "s", received: "2026-12-01T08:00:00Z", isRead: false, importance: "normal", flagged: false, hasAttachments: false, preview: "", link: "" }], [], NOW).length, 0);
   const refused = new Outlook("https://n8n.example/x", "bad", { fetchFn: (async () => new Response("", { status: 401 })) as typeof fetch });
   await assert.rejects(refused.inbox(), /N8N_WEBHOOK_SECRET/);
+  const expired = new Outlook("https://n8n.example/x", "k", { fetchFn: (async () => new Response(JSON.stringify({ ok: false, error: 'Outlook: The credential "Microsoft Outlook account" needs to be reconnected.' }), { status: 502 })) as typeof fetch });
+  await assert.rejects(expired.inbox(), /Reconnect/);
   const inactive = new Outlook("https://n8n.example/x", "k", { fetchFn: (async () => new Response("", { status: 404 })) as typeof fetch });
   await assert.rejects(inactive.inbox(), /publish/);
 });

@@ -103,9 +103,15 @@ export class Outlook {
     const text = await res.text().catch(() => "");
     if (res.status === 401) throw new Error("the n8n bridge refused the secret — check N8N_WEBHOOK_SECRET");
     if (res.status === 404) throw new Error("the n8n bridge is not active — publish 'JARVIS · Outlook bridge' in n8n");
-    if (!res.ok) throw new Error(`n8n bridge ${res.status}: ${text.slice(0, 160)}`);
-    const j = JSON.parse(text) as { ok?: boolean; items?: T; error?: string };
-    if (j.ok === false) throw new Error(j.error ?? "bridge error");
+    let j: { ok?: boolean; items?: T; error?: string; message?: string } = {};
+    try {
+      j = JSON.parse(text);
+    } catch {
+      /* not JSON */
+    }
+    const reason = j.error ?? j.message ?? text.slice(0, 160);
+    if (/reconnect|refresh token|revoked/i.test(reason)) throw new Error("Outlook sign-in in n8n expired — open n8n → Credentials → Microsoft Outlook account → Reconnect");
+    if (!res.ok || j.ok === false) throw new Error(`n8n bridge ${res.status}: ${reason}`);
     return (j.items ?? ([] as unknown)) as T;
   }
 
