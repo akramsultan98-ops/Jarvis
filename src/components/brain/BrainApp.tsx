@@ -478,7 +478,7 @@ export default function BrainApp() {
     const g = `${greeting(lang, fresh?.mode !== "live")}${brief ? ` ${brief}` : ""}`;
     setTurns((ts) => (ts.length ? ts : [{ id: uid(), role: "assistant", text: g, thought: "", tools: [], actions: [] }]));
     v.feed(g);
-    v.flush();
+    v.flush(false); // after the greeting, wait for "Jarvis" — don't treat room noise as a question
   }, [ensureVoice, mode, muted, lang, status, loadStatus, loadAttention, voicePrefs]);
 
   const talkNow = useCallback(() => {

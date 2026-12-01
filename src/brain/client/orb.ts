@@ -623,7 +623,8 @@ export class NeuralCore {
     this.traceMat.uniforms.uDensity.value = 0.35 + this.w.think * 0.5;
     this.beamMat.uniforms.uTime.value = t;
     this.beamMat.uniforms.uGain.value = 0.4 + this.w.think * 0.6 + this.level * 0.5;
-    this.bloom.strength = 0.95 + this.level * 0.5 + this.w.think * 0.25 + this.w.wake * 0.6;
+    // keep the core luminous but never blown out to white by a loud room
+    this.bloom.strength = Math.min(1.55, 0.9 + this.level * 0.3 + this.w.think * 0.22 + this.w.wake * 0.45);
 
     this.core.rotation.y += dt * (0.08 + this.w.think * 0.25);
     this.core.rotation.x = Math.sin(t * 0.21) * 0.08;

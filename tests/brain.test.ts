@@ -248,7 +248,7 @@ test("wake word: only addressed speech becomes a command; barge-in while speakin
   assert.equal(extractCommand("hey Jarvis, what's the weather", "wake"), "what's the weather");
   assert.equal(extractCommand("Jarvis", "wake"), "", "wake word alone opens a follow-up window");
   assert.equal(extractCommand("and tomorrow?", "wake", { followUp: true }), "and tomorrow?");
-  assert.equal(extractCommand("anything", "open"), "anything");
+  assert.equal(extractCommand("anything new today", "open"), "anything new today");
   assert.equal(extractCommand("the Aswan project is on schedule", "open", { speaking: true }), null, "its own voice is ignored");
   assert.equal(extractCommand("Jarvis stop", "open", { speaking: true }), "stop");
   assert.equal(extractCommand("جارفيس ما هي مهامي", "wake"), "ما هي مهامي");
@@ -293,4 +293,16 @@ test("voices: each sentence uses its own language, and natural (neural) voices w
   assert.equal(pickBestVoice([{ name: "Microsoft Hoda - Arabic (Egypt)", lang: "ar-EG" }], "ar")?.name, "Microsoft Hoda - Arabic (Egypt)", "the only voice is still used");
   assert.equal(pickBestVoice(voices.slice(2, 4), "en")?.name, "Microsoft David - English (United States)", "a male voice is preferred when nothing natural exists");
   assert.equal(pickBestVoice([], "ar"), null);
+});
+
+test("room noise is not a command: stray domains, numbers and single words are ignored without the wake word", async () => {
+  const { extractCommand, looksIntentional } = await import("../src/brain/client/speech.ts");
+  for (const noise of ["54.75.com", "uh", "123", "google.com", "the"]) assert.equal(extractCommand(noise, "open"), null, noise);
+  assert.equal(extractCommand("54.75.com", "wake", { followUp: true }), null);
+  assert.equal(extractCommand("open google.com please", "open"), "open google.com please");
+  assert.equal(extractCommand("yes", "wake", { followUp: true }), "yes");
+  assert.equal(extractCommand("تمام", "open"), "تمام");
+  assert.equal(extractCommand("Jarvis open 54.75.com", "wake"), "open 54.75.com", "with the wake word it is your call");
+  assert.ok(looksIntentional("what is on my calendar"));
+  assert.ok(!looksIntentional("hmm"));
 });

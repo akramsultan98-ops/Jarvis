@@ -52,12 +52,29 @@ const WAKE_STRIP = /^.*?(?:\b(?:hey|ok|okay)\s+)?(?:\bjarvis\b|\bjervis\b|جار
  * - "wake" mode: only utterances containing the wake word, unless a follow-up window is open.
  * While JARVIS is speaking, only the wake word counts (the microphone also hears the speaker).
  */
+const SHORT_REPLY = /^(yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|stop|cancel|continue|go on|more|again|repeat|أيوه|ايوه|اه|لا|تمام|ماشي|شكرا|كمل|كفاية|وقف|تاني)[.!?؟]*$/i;
+
+/**
+ * Without the wake word, only speech that reads like a request counts: two or more real words, or a short
+ * reply ("yes", "stop", "تمام"). Background noise that recognition turns into "54.75.com", "uh" or a lone
+ * number is ignored instead of being sent to the brain.
+ */
+export function looksIntentional(text: string): boolean {
+  const t = text.trim();
+  if (SHORT_REPLY.test(t)) return true;
+  const words = t.split(/\s+/).filter((w) => /[\p{L}]{2,}/u.test(w) && !/^[\w-]+(\.[\w-]+)+$/.test(w));
+  return words.length >= 2;
+}
+
 export function extractCommand(transcript: string, mode: "wake" | "open", opts: { followUp?: boolean; speaking?: boolean } = {}): string | null {
   const text = transcript.trim();
   if (!text) return null;
   const hasWake = /\bjarvis\b|\bjervis\b|جارفيس|جارڤيس/i.test(text);
   if (opts.speaking) return hasWake ? text.replace(WAKE_STRIP, "").trim() || "" : null;
-  if (mode === "open" || opts.followUp) return hasWake ? text.replace(WAKE_STRIP, "").trim() || text : text;
+  if (mode === "open" || opts.followUp) {
+    if (hasWake) return text.replace(WAKE_STRIP, "").trim() || text;
+    return looksIntentional(text) ? text : null;
+  }
   if (!hasWake) return null;
   return text.replace(WAKE_STRIP, "").trim();
 }

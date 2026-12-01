@@ -100,7 +100,7 @@ export function toolDefinitions(cfg: BrainConfig): Anthropic.Beta.BetaToolUnion[
       required: ["action"],
     }),
     def("system_status", "Report which connectors are online, memory statistics, the current date and time, and the model in use.", { type: "object", properties: {} }),
-    def("open_link", "Offer the user a link to open (a document, dashboard, map, search). Shown as a button; it is never opened automatically.", {
+    def("open_link", "Offer the user a link to open (a document, dashboard, map, search). Shown as a button; it is never opened automatically. Only offer links the user clearly asked for or that came from a tool result — never turn an unclear or fragmentary message (e.g. a stray domain or number) into a link; ask what they meant instead.", {
       type: "object",
       properties: { url: { type: "string" }, label: { type: "string", description: "Short button label" } },
       required: ["url", "label"],

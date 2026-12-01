@@ -48,6 +48,7 @@ export class VoiceIO {
   private followUntil = 0;
   private speakBuf = "";
   private queue: string[] = [];
+  private followAfterSpeech = true;
   private speaking = false;
   private speakLevel = 0;
   private audioCtx: AudioContext | null = null;
@@ -201,13 +202,14 @@ export class VoiceIO {
     chunks.forEach((c) => this.enqueue(c));
   }
 
-  /** End of the answer: speak whatever is left, then open a follow-up window. */
-  flush() {
+  /** End of the answer: speak what is left. `followUp` = listen without the wake word afterwards (not after greetings). */
+  flush(followUp = true) {
+    this.followAfterSpeech = followUp;
     if (this.muted) return void (this.speakBuf = "");
     const { chunks } = takeSpeakable(this.speakBuf, true);
     this.speakBuf = "";
     chunks.forEach((c) => this.enqueue(c));
-    if (!this.queue.length && !this.speaking) this.openFollowUp();
+    if (!this.queue.length && !this.speaking && followUp) this.openFollowUp();
   }
 
   cancelSpeech() {
@@ -239,7 +241,7 @@ export class VoiceIO {
       window.clearInterval(this.keepAlive);
       this.speaking = false;
       this.ev.onSpeaking(false);
-      this.openFollowUp();
+      if (this.followAfterSpeech) this.openFollowUp();
       return;
     }
     if (!this.voices.en && !this.voices.ar) this.voices = this.pickVoices();
