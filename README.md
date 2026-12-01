@@ -57,6 +57,21 @@ Measure which setup is more accurate on your own questions (free): `npm run eval
 
 Not available on Hermes: web search and Mail/Calendar (those are Claude API features). **Claude** stays optional: set `ANTHROPIC_API_KEY` and a brain button appears (and `JARVIS_PROVIDER=auto` makes Claude primary with Hermes as automatic fallback).
 
+### It watches your back
+
+**Needs you** (left panel) lists what needs your attention right now — overdue and due tasks, GitHub review requests, failing CI on your main branches, issues assigned to you that went quiet, and Notion database items past their due date. It is rule-based (no model calls, so it costs nothing and never invents an item), refreshes every 10 minutes, and JARVIS reads the top items to you when you engage. Each item has **Ask JARVIS** (one click to get help with it) and **Open**. Ask "what am I missing?" at any time.
+
+Connect your work in `.env.local` (all read-only — JARVIS never writes to these services):
+
+```
+GITHUB_TOKEN=github_pat_...   # fine-grained, read-only: Contents, Issues, Pull requests, Actions, Metadata
+NOTION_TOKEN=ntn_...          # internal integration; share pages/databases with it (⋯ → Connections)
+```
+
+Then JARVIS can list your projects, summarise a repository's activity, search issues and PRs, search and read Notion pages.
+
+**Voice:** JARVIS prefers a calm British male natural voice (Edge: Ryan or Thomas; Arabic: Shakir). Pick any voice and speed under ⚙ in the command bar.
+
 ### Start
 
 ```bash

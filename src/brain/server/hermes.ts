@@ -234,8 +234,20 @@ Do not write the reply itself.`;
 
 const TRIVIAL = /^\s*(hi|hello|hey|yo|thanks?|thank you|ok(ay)?|cool|great|good (morning|afternoon|evening|night)|مرحبا|اهلا|أهلا|شكرا|تمام|السلام عليكم)[\s!.,?؟]*$/i;
 
-/** Greetings and thanks go straight to the accuracy core — planning them only adds latency. */
-export const needsPlan = (text: string) => !TRIVIAL.test(text) && text.trim().length > 0;
+const COMPLEX =
+  /\b(plan|planning|compare|comparison|why|analy[sz]e|analysis|strategy|should i|how (do|can|should) i|steps|step by step|prepare|budget|estimate|review|summari[sz]e|decide|pros|cons|propose|organi[sz]e|schedule)\b|خطة|خطط|قارن|ليه|ازاي|إزاي|حلل|تحليل|رتب|جهز|ميزانية|لخص|اقترح|نظم/i;
+
+/**
+ * The reasoning core only runs when it earns its time: multi-part or open-ended requests. Short questions and
+ * plain commands go straight to the accuracy core — one model call instead of two, and half the daily quota.
+ */
+export function needsPlan(text: string): boolean {
+  const t = text.trim();
+  if (!t || TRIVIAL.test(t)) return false;
+  if (COMPLEX.test(t)) return true;
+  if (t.length > 140) return true;
+  return (t.match(/[?؟]/g) ?? []).length > 1;
+}
 
 function post(baseUrl: string, apiKey: string | null, body: unknown, signal?: AbortSignal) {
   return fetch(`${baseUrl}/chat/completions`, {
@@ -379,7 +391,21 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
     const system = `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${memoryBriefing(await memory.read(), 3500)}${planBlock}`;
     let res: Response;
     try {
-      const r = await postChain(cfg.hermes.baseUrl, cfg.hermes.apiKey, chain, { stream: true, temperature: 0.2, max_tokens: 4096, tools, messages: [{ role: "system", content: system }, ...convo] }, signal);
+      const r = await postChain(
+        cfg.hermes.baseUrl,
+        cfg.hermes.apiKey,
+        chain,
+        {
+          stream: true,
+          temperature: 0.2,
+          max_tokens: 4096,
+          // The accuracy core should act, not deliberate: keep its own reasoning short (the plan already did that).
+          ...(isOpenRouter(cfg.hermes.baseUrl) ? { reasoning: { effort: "low" } } : {}),
+          tools,
+          messages: [{ role: "system", content: system }, ...convo],
+        },
+        signal,
+      );
       res = r.res;
       usedModel = r.model;
       chain = chain.slice(chain.indexOf(r.model));

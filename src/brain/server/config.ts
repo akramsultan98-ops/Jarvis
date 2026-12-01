@@ -59,6 +59,9 @@ export interface BrainConfig {
   httpConnectors: HttpConnector[];
   mcpServers: McpServer[];
   accessToken: string | null;
+  /** Read-only work connectors (tokens stay on the server). */
+  githubToken: string | null;
+  notionToken: string | null;
   allowPublic: boolean;
   userName: string | null;
   timezone: string;
@@ -115,6 +118,8 @@ export function loadConfig(env: Env = process.env): BrainConfig {
       (x): x is McpServer => isRecord(x) && typeof x.name === "string" && /^[a-zA-Z0-9_-]{2,64}$/.test(x.name) && isHttpsUrl(x.url),
     ),
     accessToken: env.JARVIS_ACCESS_TOKEN?.trim() || null,
+    githubToken: env.GITHUB_TOKEN?.trim() || null,
+    notionToken: env.NOTION_TOKEN?.trim() || null,
     allowPublic: env.JARVIS_ALLOW_PUBLIC === "1",
     userName: env.JARVIS_USER_NAME?.trim() || null,
     timezone: env.JARVIS_TIMEZONE?.trim() || "Africa/Cairo",
@@ -125,6 +130,9 @@ export const OLLAMA_URL = "http://127.0.0.1:11434/v1";
 export const OPENROUTER_URL = "https://openrouter.ai/api/v1";
 /** Strong free models with tool calling on OpenRouter (free tier: 50 requests/day, 1000/day once $10 of credit was ever bought). */
 export const OPENROUTER_FREE_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free"];
+/** Role split on OpenRouter: the big reasoning model thinks, the quick model executes and answers. */
+export const OPENROUTER_THINK_CHAIN = ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free"];
+export const OPENROUTER_EXEC_CHAIN = ["google/gemma-4-31b-it:free", "nvidia/nemotron-3-ultra-550b-a55b:free"];
 /** Paid last resort — only used when every free model is busy or rate-limited (HERMES_PAID_FALLBACK=off to never pay). */
 export const OPENROUTER_PAID_MODEL = "nousresearch/hermes-4-405b";
 export const isFreeModel = (m: string) => m.endsWith(":free");
@@ -151,12 +159,17 @@ function hermesFrom(env: Env): HermesConfig {
   const trim = (u: string) => u.replace(/\/+$/, "");
   const keyFor = (url: string, explicit: string | undefined) => explicit?.trim() || (isOpenRouter(url) ? orKey : null);
   const paid = env.HERMES_PAID_FALLBACK !== "off";
-  const chainFor = (url: string) => (isOpenRouter(url) ? [...OPENROUTER_FREE_MODELS, ...(paid ? [OPENROUTER_PAID_MODEL] : [])] : ["hermes3"]);
+  const chainFor = (url: string, role: "exec" | "think" = "exec") =>
+    isOpenRouter(url) ? [...(role === "think" ? OPENROUTER_THINK_CHAIN : OPENROUTER_EXEC_CHAIN), ...(paid ? [OPENROUTER_PAID_MODEL] : [])] : ["hermes3"];
   const list = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
   const baseUrl = trim(isHttpsUrl(env.HERMES_BASE_URL) ? env.HERMES_BASE_URL : orKey ? OPENROUTER_URL : OLLAMA_URL);
   const models = list(env.HERMES_MODEL).length ? list(env.HERMES_MODEL) : chainFor(baseUrl);
   const thinkBaseUrl = trim(isHttpsUrl(env.HERMES_THINK_BASE_URL) ? env.HERMES_THINK_BASE_URL : baseUrl);
-  const thinkModels = list(env.HERMES_THINK_MODEL).length ? list(env.HERMES_THINK_MODEL) : thinkBaseUrl === baseUrl ? models : chainFor(thinkBaseUrl);
+  const thinkModels = list(env.HERMES_THINK_MODEL).length
+    ? list(env.HERMES_THINK_MODEL)
+    : list(env.HERMES_MODEL).length && thinkBaseUrl === baseUrl
+      ? models
+      : chainFor(thinkBaseUrl, "think");
   const anyCloud = !isLocalUrl(baseUrl) || !isLocalUrl(thinkBaseUrl);
   return {
     baseUrl,

@@ -186,7 +186,7 @@ test("dual core: the reasoning model plans without tools, the accuracy model exe
   try {
     const dataDir = tmp();
     const cfg = loadConfig({ JARVIS_DATA_DIR: dataDir, HERMES_BASE_URL: o.baseUrl, HERMES_MODEL: "hermes3", HERMES_THINK_MODEL: "hermes-4.3-36b" });
-    const ev = await collect(thinkHermes([{ role: "user", content: "I prefer tea over coffee" }], cfg));
+    const ev = await collect(thinkHermes([{ role: "user", content: "Plan my week, and remember that I prefer tea over coffee" }], cfg));
     const [thinker, executor] = o.requests;
     assert.equal(thinker.model, "hermes-4.3-36b");
     assert.equal(thinker.tools, undefined, "the reasoning core cannot act");
@@ -212,7 +212,7 @@ test("dual core: greetings skip planning; a missing reasoning model never blocks
     assert.equal(o.requests.length, 1);
     assert.equal(o.requests[0].model, "hermes3");
     assert.equal(textOf(hi), "Hello.");
-    const ev = await collect(thinkHermes([{ role: "user", content: "what is on my list?" }], loadConfig({ ...base, HERMES_THINK_MODEL: "not-installed" })));
+    const ev = await collect(thinkHermes([{ role: "user", content: "how should I prepare for tomorrow?" }], loadConfig({ ...base, HERMES_THINK_MODEL: "not-installed" })));
     assert.match(ev.filter((e) => e.type === "thinking").map((e) => (e as { text: string }).text).join(""), /ollama pull not-installed/);
     assert.equal(textOf(ev), "Still here.");
   } finally {
@@ -223,9 +223,8 @@ test("dual core: greetings skip planning; a missing reasoning model never blocks
 test("OpenRouter: one key → free models first, paid Hermes 4 405B last, local Ollama as fallback", () => {
   const c = loadConfig({ OPENROUTER_API_KEY: "or-key" }).hermes;
   assert.equal(c.baseUrl, "https://openrouter.ai/api/v1");
-  assert.deepEqual(c.models, ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free", "nousresearch/hermes-4-405b"]);
-  assert.equal(c.model, "nvidia/nemotron-3-ultra-550b-a55b:free");
-  assert.deepEqual(c.thinkModels, c.models);
+  assert.deepEqual(c.models, ["google/gemma-4-31b-it:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nousresearch/hermes-4-405b"], "quick model executes");
+  assert.deepEqual(c.thinkModels, ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free", "nousresearch/hermes-4-405b"], "big reasoning model thinks");
   assert.ok(loadConfig({ OPENROUTER_API_KEY: "k", HERMES_PAID_FALLBACK: "off" }).hermes.models.every((m) => m.endsWith(":free")), "never pay when paid fallback is off");
   assert.deepEqual(loadConfig({ OPENROUTER_API_KEY: "k", HERMES_MODEL: "a/x:free, b/y" }).hermes.models, ["a/x:free", "b/y"]);
   assert.equal(c.apiKey, "or-key");
@@ -321,4 +320,10 @@ test("model chain: a busy or rate-limited model hands over to the next; a refuse
   } finally {
     server.close();
   }
+});
+
+test("the reasoning core runs only for open-ended or multi-part requests", async () => {
+  const { needsPlan } = await import("../src/brain/server/hermes.ts");
+  for (const q of ["hello", "thanks", "what time is it?", "add a task: call the venue", "what do you know about me?", "افتكر إني بشرب شاي"]) assert.equal(needsPlan(q), false, q);
+  for (const q of ["plan my week", "compare these two venues", "why did the budget go up?", "how should I prepare for the client meeting?", "رتب لي يومي", "what's due today? and what's overdue?"]) assert.equal(needsPlan(q), true, q);
 });

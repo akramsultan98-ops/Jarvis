@@ -55,6 +55,10 @@ export class VoiceIO {
   private micStream: MediaStream | null = null;
   private data: Uint8Array<ArrayBuffer> | null = null;
   private voices: { en: SpeechSynthesisVoice | null; ar: SpeechSynthesisVoice | null } = { en: null, ar: null };
+  /** Voices the user picked by name (null = automatic: best male natural voice). */
+  chosen: { en: string | null; ar: string | null } = { en: null, ar: null };
+  /** Speaking speed multiplier (0.8–1.3). */
+  rate = 1.05;
   /** Chrome drops utterances that are garbage-collected mid-speech (their onend never fires) — keep a reference. */
   private current: SpeechSynthesisUtterance | null = null;
   private keepAlive = 0;
@@ -246,8 +250,8 @@ export class VoiceIO {
     if (voice) u.voice = voice;
     u.lang = voice?.lang ?? (ar ? "ar-EG" : "en-US");
     const neural = Boolean(voice && /natural|neural|online/i.test(voice.name));
-    u.rate = neural ? 1 : ar ? 0.95 : 1;
-    u.pitch = 1;
+    u.rate = Math.min(1.3, Math.max(0.8, this.rate * (neural ? 1 : ar ? 0.95 : 1)));
+    u.pitch = neural ? 1 : 0.9;
     u.onboundary = () => (this.speakLevel = 1);
     u.onend = () => this.current === u && this.speaking && this.next();
     u.onerror = () => this.current === u && this.speaking && this.next();
@@ -267,6 +271,19 @@ export class VoiceIO {
     window.speechSynthesis.speak(u);
   }
 
+  /** Use a specific voice (by name) for a language, or null for automatic. */
+  setVoice(lang: "en" | "ar", name: string | null) {
+    this.chosen = { ...this.chosen, [lang]: name };
+    this.voices = this.pickVoices();
+  }
+
+  /** Speak a short sample right away (voice picker preview). */
+  preview(text: string) {
+    this.cancelSpeech();
+    this.feed(text);
+    this.flush();
+  }
+
   /** Best English and Arabic voices on this device — neural ("Natural"/"Online") voices first. */
   voiceNames(): { en: string | null; ar: string | null } {
     if (!this.voices.en && !this.voices.ar) this.voices = this.pickVoices();
@@ -276,7 +293,8 @@ export class VoiceIO {
   private pickVoices(): { en: SpeechSynthesisVoice | null; ar: SpeechSynthesisVoice | null } {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return { en: null, ar: null };
     const voices = window.speechSynthesis.getVoices();
-    return { en: pickBestVoice(voices, "en"), ar: pickBestVoice(voices, "ar") };
+    const byName = (name: string | null) => (name ? (voices.find((v) => v.name === name) ?? null) : null);
+    return { en: byName(this.chosen.en) ?? pickBestVoice(voices, "en"), ar: byName(this.chosen.ar) ?? pickBestVoice(voices, "ar") };
   }
 
 }

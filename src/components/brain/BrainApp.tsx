@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrainEvent, BrainKind, BrainStatus, ChatTurn, ConnectorInfo, CoreState, Stage } from "@/brain/types";
 import { createSSEParser } from "@/brain/client/sse";
 import { VoiceIO, speechSupported, type VoiceLang } from "@/brain/client/voice";
-import { pickBestVoice } from "@/brain/client/speech";
+import { isMaleVoice, isNaturalVoice, pickBestVoice, rankVoices } from "@/brain/client/speech";
 import type { LabelPos, NeuralCore } from "@/brain/client/orb";
 import BinaryRain from "./BinaryRain";
 
@@ -42,6 +42,13 @@ const STAGES: Array<{ id: Stage; label: string; hint: string }> = [
   { id: "gate", label: "Human gate", hint: "you confirm actions" },
 ];
 
+interface AttentionView {
+  generatedAt: string;
+  items: Array<{ id: string; source: string; title: string; detail: string; url?: string; priority: number; ask: string }>;
+  sources: Array<{ name: string; ok: boolean; error?: string }>;
+  briefing: { en: string; ar: string };
+}
+
 const KEY_STORE = "jarvis.accessKey";
 const PREF_STORE = "jarvis.prefs";
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -75,6 +82,7 @@ function greeting(lang: VoiceLang, demo: boolean) {
 export default function BrainApp() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
+  const arcsRef = useRef<HTMLDivElement>(null);
   const coreRef = useRef<NeuralCore | null>(null);
   const voiceRef = useRef<VoiceIO | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -115,6 +123,11 @@ export default function BrainApp() {
   const [memory, setMemory] = useState<{ items: Array<{ id: string; kind: string; text: string }>; tasks: Array<{ id: string; text: string; done: boolean }> } | null>(null);
   const [glFailed, setGlFailed] = useState(false);
   const [voiceOk, setVoiceOk] = useState(true);
+  const [voicePrefs, setVoicePrefs] = useState<{ en: string | null; ar: string | null; rate: number }>({ en: null, ar: null, rate: 1.05 });
+  const [voiceList, setVoiceList] = useState<{ en: string[]; ar: string[] }>({ en: [], ar: [] });
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [attention, setAttention] = useState<AttentionView | null>(null);
+  const [leftTab, setLeftTab] = useState<"attention" | "systems">("attention");
 
   turnsRef.current = turns;
 
@@ -148,8 +161,9 @@ export default function BrainApp() {
   // ── boot: WebGL core + status + boot log ────────────────────────────────
   useEffect(() => {
     try {
-      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean; brain?: "auto" | "claude" | "hermes" };
+      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean; brain?: "auto" | "claude" | "hermes"; voice?: { en: string | null; ar: string | null; rate: number } };
       if (p.brain) setBrain(p.brain);
+      if (p.voice) setVoicePrefs(p.voice);
       if (p.mode) setMode(p.mode);
       if (p.lang) setLang(p.lang);
       if (p.muted) setMuted(true);
@@ -168,6 +182,13 @@ export default function BrainApp() {
         core = new NeuralCore(canvasRef.current, { low, reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches });
         coreRef.current = core;
         core.onLabels(renderLabels);
+        core.onCore(({ x, y, r }) => {
+          const el = arcsRef.current;
+          if (!el) return;
+          const size = r * 2.5;
+          el.style.transform = `translate(${x - size / 2}px, ${y - size / 2}px)`;
+          el.style.width = el.style.height = `${size}px`;
+        });
         core.start();
       } catch {
         setGlFailed(true);
@@ -231,7 +252,44 @@ export default function BrainApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => store.set(PREF_STORE, JSON.stringify({ mode, lang, muted, brain })), [mode, lang, muted, brain]);
+  useEffect(() => store.set(PREF_STORE, JSON.stringify({ mode, lang, muted, brain, voice: voicePrefs })), [mode, lang, muted, brain, voicePrefs]);
+
+  // Voice choices on this device, best (natural, male) first; applied to the live voice whenever they change.
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const load = () => {
+      const all = window.speechSynthesis.getVoices();
+      setVoiceList({ en: rankVoices(all, "en").map((v) => v.name), ar: rankVoices(all, "ar").map((v) => v.name) });
+    };
+    load();
+    window.speechSynthesis.addEventListener?.("voiceschanged", load);
+    return () => window.speechSynthesis.removeEventListener?.("voiceschanged", load);
+  }, []);
+  useEffect(() => {
+    const v = voiceRef.current;
+    if (!v) return;
+    v.rate = voicePrefs.rate;
+    v.setVoice("en", voicePrefs.en);
+    v.setVoice("ar", voicePrefs.ar);
+  }, [voicePrefs]);
+
+  // What needs you: refreshed on engage and every 10 minutes (no model calls, so it costs nothing).
+  const loadAttention = useCallback(
+    async (fresh = false): Promise<AttentionView | null> => {
+      const res = await fetch(`/api/brain/attention${fresh ? "?fresh=1" : ""}`, { headers: headers(), cache: "no-store" }).catch(() => null);
+      if (!res?.ok) return null;
+      const a = (await res.json()) as AttentionView;
+      setAttention(a);
+      if (a.items.length) setLeftTab("attention");
+      return a;
+    },
+    [headers],
+  );
+  useEffect(() => {
+    if (phase !== "live") return;
+    const id = window.setInterval(() => void loadAttention(true), 10 * 60_000);
+    return () => window.clearInterval(id);
+  }, [phase, loadAttention]);
 
   /** Connector labels follow the 3D nodes — positioned directly in the DOM each frame (no React renders). */
   const renderLabels = useCallback((labels: LabelPos[]) => {
@@ -407,16 +465,21 @@ export default function BrainApp() {
     v.mode = mode;
     v.muted = muted;
     v.lang = lang;
+    v.rate = voicePrefs.rate;
+    v.setVoice("en", voicePrefs.en);
+    v.setVoice("ar", voicePrefs.ar);
     setPhase("live");
     coreRef.current?.wake();
     if (speechSupported()) await v.start();
     // Ask the server again: the boot-time status may be stale (e.g. a slow first check of the cloud).
     const fresh = (await loadStatus()) ?? status;
-    const g = greeting(lang, fresh?.mode !== "live");
+    const a = await loadAttention(true);
+    const brief = a && a.items.length ? (lang.startsWith("ar") ? a.briefing.ar : a.briefing.en) : "";
+    const g = `${greeting(lang, fresh?.mode !== "live")}${brief ? ` ${brief}` : ""}`;
     setTurns((ts) => (ts.length ? ts : [{ id: uid(), role: "assistant", text: g, thought: "", tools: [], actions: [] }]));
     v.feed(g);
     v.flush();
-  }, [ensureVoice, mode, muted, lang, status, loadStatus]);
+  }, [ensureVoice, mode, muted, lang, status, loadStatus, loadAttention, voicePrefs]);
 
   const talkNow = useCallback(() => {
     const v = ensureVoice();
@@ -495,6 +558,19 @@ export default function BrainApp() {
     <div className={`jv-root jv-${coreState} ${phase === "live" ? "is-live" : ""}`}>
       <canvas ref={canvasRef} className="jv-canvas" aria-hidden />
       {glFailed && <div className="jv-fallback-orb" aria-hidden />}
+      <div ref={arcsRef} className="jv-arcs" aria-hidden>
+        <svg viewBox="0 0 200 200">
+          <circle className="a1" cx="100" cy="100" r="96" />
+          <circle className="a2" cx="100" cy="100" r="90" />
+          <circle className="a3" cx="100" cy="100" r="84" />
+          <circle className="a4" cx="100" cy="100" r="99" />
+          <g className="ticks">
+            {Array.from({ length: 72 }, (_, i) => (
+              <line key={i} x1="100" y1="2" x2="100" y2={i % 6 === 0 ? 8 : 5} transform={`rotate(${i * 5} 100 100)`} />
+            ))}
+          </g>
+        </svg>
+      </div>
       <div ref={labelsRef} className="jv-labels" aria-hidden />
       <BinaryRain />
       <div className="jv-vignette" aria-hidden />
@@ -531,6 +607,56 @@ export default function BrainApp() {
       </header>
 
       <aside className={`jv-systems ${showSystems ? "is-open" : ""}`} aria-label="Systems">
+        <div className="jv-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={leftTab === "attention"} className={leftTab === "attention" ? "is-on" : ""} onClick={() => setLeftTab("attention")}>
+            Needs you {attention && attention.items.length > 0 && <b>{attention.items.length}</b>}
+          </button>
+          <button type="button" role="tab" aria-selected={leftTab === "systems"} className={leftTab === "systems" ? "is-on" : ""} onClick={() => setLeftTab("systems")}>
+            Systems
+          </button>
+        </div>
+        {leftTab === "attention" ? (
+          <div className="jv-attention">
+            {!attention ? (
+              <p className="jv-empty">{phase === "live" ? "Checking your work…" : "Engage to see what needs you."}</p>
+            ) : attention.items.length === 0 ? (
+              <p className="jv-empty">Nothing urgent. Connect GitHub and Notion in .env.local so I can watch more of your work.</p>
+            ) : (
+              <ul>
+                {attention.items.slice(0, 8).map((it, i) => (
+                  <li key={it.id} data-source={it.source} style={{ animationDelay: `${i * 70}ms` }}>
+                    <i data-p={it.priority >= 80 ? "high" : it.priority >= 55 ? "mid" : "low"} />
+                    <div>
+                      <span dir="auto">{it.title}</span>
+                      <small>
+                        {it.source} · {it.detail}
+                      </small>
+                      <div className="jv-att-actions">
+                        <button type="button" onClick={() => void send(it.ask)}>
+                          Ask JARVIS
+                        </button>
+                        {it.url && (
+                          <a href={it.url} target="_blank" rel="noopener noreferrer">
+                            Open ↗
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {attention?.sources.filter((s) => !s.ok).map((s) => (
+              <p key={s.name} className="jv-warn">
+                {s.name}: {s.error}
+              </p>
+            ))}
+            <button type="button" className="jv-link" onClick={() => void loadAttention(true)}>
+              Refresh ↻
+            </button>
+          </div>
+        ) : (
+        <>
         <div className="jv-panel-title">
           Systems <em>{status ? `${online}/${status.connectors.length}` : "—"}</em>
         </div>
@@ -559,6 +685,8 @@ export default function BrainApp() {
             </button>
             {status.storage === "ephemeral" && <p className="jv-warn">Memory resets on this host. Set JARVIS_DATA_DIR for persistence.</p>}
           </div>
+        )}
+        </>
         )}
       </aside>
 
@@ -689,7 +817,43 @@ export default function BrainApp() {
             <button type="button" className={muted ? "is-off" : ""} onClick={() => setMuted((m) => !m)} title="Voice replies (M)">
               {muted ? "Muted" : "Voice"}
             </button>
+            <button type="button" className={settingsOpen ? "is-on" : ""} onClick={() => setSettingsOpen((o) => !o)} title="Voice settings" aria-label="Voice settings">
+              ⚙
+            </button>
           </div>
+          {settingsOpen && (
+            <div className="jv-settings" role="dialog" aria-label="Voice settings">
+              <div className="jv-panel-title">Voice</div>
+              {(["en", "ar"] as const).map((l) => (
+                <label key={l}>
+                  <span>{l === "en" ? "English voice" : "Arabic voice"}</span>
+                  <select value={voicePrefs[l] ?? ""} onChange={(e) => setVoicePrefs((p) => ({ ...p, [l]: e.target.value || null }))}>
+                    <option value="">Automatic — {voiceList[l][0] ? voiceList[l][0].replace(/ - .*$/, "") : "none"}</option>
+                    {voiceList[l].map((n) => (
+                      <option key={n} value={n}>
+                        {n.replace(/ - .*$/, "")}
+                        {isNaturalVoice(n) ? " · natural" : ""}
+                        {isMaleVoice(n) ? " · male" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+              <label>
+                <span>Speed {voicePrefs.rate.toFixed(2)}×</span>
+                <input type="range" min={0.85} max={1.25} step={0.05} value={voicePrefs.rate} onChange={(e) => setVoicePrefs((p) => ({ ...p, rate: Number(e.target.value) }))} />
+              </label>
+              <div className="jv-settings-row">
+                <button type="button" onClick={() => ensureVoice().preview(lang.startsWith("ar") ? "تحت أمرك يا فندم. كل الأنظمة شغالة." : "At your service, sir. All systems are online.")}>
+                  ▶ Test voice
+                </button>
+                <button type="button" onClick={() => setSettingsOpen(false)}>
+                  Done
+                </button>
+              </div>
+              {!voiceList.en.some(isNaturalVoice) && <p className="jv-warn">Only robotic voices on this browser. Open JARVIS in Microsoft Edge for natural voices (Ryan, Thomas, Shakir).</p>}
+            </div>
+          )}
         </form>
       )}
 

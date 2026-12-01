@@ -4,6 +4,8 @@ import type { BrainConfig } from "./config.ts";
 import type { ConnectorInfo } from "../types.ts";
 import { MemoryStore } from "./memory.ts";
 import { loadKnowledge, searchKnowledge } from "./knowledge.ts";
+import { GitHub } from "./connectors/github.ts";
+import { Notion } from "./connectors/notion.ts";
 
 /**
  * The brain's hands. Every tool is a deterministic function with a validated input — the model decides
@@ -38,6 +40,12 @@ const schemas = {
   }),
   system_status: z.object({}),
   open_link: z.object({ url: z.string().url().max(2000), label: z.string().min(1).max(80) }),
+  github_repos: z.object({ limit: z.number().int().min(1).max(50).optional() }),
+  github_repo_activity: z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }),
+  github_search: z.object({ query: z.string().min(1).max(300), limit: z.number().int().min(1).max(30).optional() }),
+  notion_search: z.object({ query: z.string().max(300), limit: z.number().int().min(1).max(25).optional() }),
+  notion_read_page: z.object({ page: z.string().min(8).max(300) }),
+  needs_attention: z.object({}),
 } as const;
 
 type ToolName = keyof typeof schemas;
@@ -114,6 +122,28 @@ export function toolDefinitions(cfg: BrainConfig): Anthropic.Beta.BetaToolUnion[
       }),
     );
   }
+  if (cfg.githubToken) {
+    tools.push(
+      def("github_repos", "List the user's GitHub repositories (their projects), most recently active first.", { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 50 } } }),
+      def("github_repo_activity", "Recent commits, open pull requests and latest CI runs of one repository (owner/name).", { type: "object", properties: { repo: { type: "string", description: "owner/name" } }, required: ["repo"] }),
+      def("github_search", "Search GitHub issues and pull requests with GitHub search syntax, e.g. 'is:open is:pr author:@me' or 'is:open is:issue assignee:@me repo:owner/name'.", {
+        type: "object",
+        properties: { query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 30 } },
+        required: ["query"],
+      }),
+    );
+  }
+  if (cfg.notionToken) {
+    tools.push(
+      def("notion_search", "Search the user's Notion pages and databases (only those shared with JARVIS). Empty query lists recently edited ones.", {
+        type: "object",
+        properties: { query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 25 } },
+        required: ["query"],
+      }),
+      def("notion_read_page", "Read one Notion page (properties and text) by id or link.", { type: "object", properties: { page: { type: "string", description: "Page id or notion.so link" } }, required: ["page"] }),
+    );
+  }
+  tools.push(def("needs_attention", "What needs the user's attention right now across their tasks, GitHub and Notion: overdue or due tasks, review requests, failing CI, stale issues. Use for 'what am I missing', 'what should I do now', daily briefings.", { type: "object", properties: {} }));
   if (cfg.web) {
     tools.push({ type: "web_search_20260209", name: "web_search", max_uses: 5 });
     tools.push({ type: "web_fetch_20260209", name: "web_fetch", max_uses: 3 });
@@ -129,7 +159,9 @@ export function connectorFor(name: string, input: unknown): string {
   if (name === "knowledge_search") return "knowledge";
   if (name === "web_search" || name === "web_fetch") return "web";
   if (name === "connector_request" && typeof input === "object" && input && "connector" in input) return String((input as { connector: unknown }).connector);
-  if (name === "system_status" || name === "open_link") return "core";
+  if (name.startsWith("github_")) return "github";
+  if (name.startsWith("notion_")) return "notion";
+  if (name === "system_status" || name === "open_link" || name === "needs_attention") return "core";
   return name;
 }
 
@@ -148,9 +180,11 @@ export async function connectorCatalog(cfg: BrainConfig): Promise<ConnectorInfo[
   } else list.push({ id: "knowledge", label: "Knowledge", kind: "knowledge", status: "needs-setup", detail: "Set JARVIS_KNOWLEDGE_DIR" });
   list.push({ id: "web", label: "Web", kind: "web", status: cfg.web && cfg.live ? "online" : cfg.web ? "needs-setup" : "offline", detail: cfg.web ? "Search & fetch" : "Disabled (JARVIS_WEB=0)" });
   for (const c of cfg.httpConnectors) list.push({ id: c.id, label: c.label, kind: "http", status: "online", detail: c.description ?? new URL(c.baseUrl).host });
+  list.push(cfg.githubToken ? { id: "github", label: "GitHub", kind: "http", status: "online", detail: "Projects, PRs, CI (read-only)" } : { id: "github", label: "GitHub", kind: "http", status: "needs-setup", detail: "Set GITHUB_TOKEN" });
+  list.push(cfg.notionToken ? { id: "notion", label: "Notion", kind: "http", status: "online", detail: "Pages & databases (read-only)" } : { id: "notion", label: "Notion", kind: "http", status: "needs-setup", detail: "Set NOTION_TOKEN" });
   if (!cfg.httpConnectors.some((c) => c.id === "eventops")) list.push({ id: "eventops", label: "EventOps", kind: "http", status: "needs-setup", detail: "Add to JARVIS_HTTP_CONNECTORS" });
   for (const s of cfg.mcpServers) list.push({ id: s.name, label: s.name, kind: "mcp", status: cfg.live ? "online" : "needs-setup", detail: `MCP · ${new URL(s.url).host}` });
-  if (!cfg.mcpServers.length) list.push({ id: "mcp", label: "Mail · Calendar · Drive", kind: "mcp", status: "needs-setup", detail: "Add MCP servers in JARVIS_MCP_SERVERS" });
+  if (!cfg.mcpServers.length) list.push({ id: "mail", label: "Email", kind: "mcp", status: "needs-setup", detail: "Coming next" });
   return list;
 }
 
@@ -236,6 +270,38 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
         }),
         summary: "status",
       };
+    }
+    case "github_repos":
+    case "github_repo_activity":
+    case "github_search": {
+      if (!cfg.githubToken) return { content: json({ error: "NOT_CONFIGURED", howTo: "Set GITHUB_TOKEN in .env.local (read-only fine-grained token)" }), summary: "not configured" };
+      const gh = new GitHub(cfg.githubToken);
+      if (name === "github_repos") {
+        const r = await gh.repos(Number(input.limit ?? 15));
+        return { content: json({ repos: r }), summary: `${r.length} repos` };
+      }
+      if (name === "github_repo_activity") {
+        const r = await gh.repoActivity(String(input.repo));
+        return { content: json(r), summary: `${r.openPullRequests.length} open PRs` };
+      }
+      const r = await gh.search(String(input.query), Number(input.limit ?? 10));
+      return { content: json({ results: r }), summary: `${r.length} results` };
+    }
+    case "notion_search":
+    case "notion_read_page": {
+      if (!cfg.notionToken) return { content: json({ error: "NOT_CONFIGURED", howTo: "Set NOTION_TOKEN in .env.local and share pages with the integration" }), summary: "not configured" };
+      const no = new Notion(cfg.notionToken);
+      if (name === "notion_search") {
+        const r = await no.search(String(input.query ?? ""), Number(input.limit ?? 10));
+        return { content: json({ results: r }), summary: `${r.length} results` };
+      }
+      const r = await no.readPage(String(input.page));
+      return { content: json(r), summary: r.title.slice(0, 40) };
+    }
+    case "needs_attention": {
+      const { gatherAttention } = await import("./attention.ts");
+      const a = await gatherAttention(cfg, memory);
+      return { content: json(a), summary: `${a.items.length} items` };
     }
     case "open_link": {
       const i = schemas.open_link.parse(input);

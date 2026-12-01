@@ -52,6 +52,8 @@ const C = {
   white: new THREE.Color("#ffffff"),
 };
 
+const EQ_POINTS = 180;
+
 export interface LabelPos {
   id: string;
   label: string;
@@ -135,6 +137,11 @@ export class NeuralCore {
   private pointer = new THREE.Vector2();
   private parallax = new THREE.Vector2();
   private labelCb: ((l: LabelPos[]) => void) | null = null;
+  private coreCb: ((c: { x: number; y: number; r: number }) => void) | null = null;
+  private eq!: THREE.LineLoop;
+  private eq2!: THREE.LineLoop;
+  private assemble = 0;
+  private bornAt = performance.now();
   private reduced: boolean;
   private disposed = false;
 
@@ -150,6 +157,7 @@ export class NeuralCore {
     this.core.position.y = 0.15;
 
     const count = opts.low ? 14000 : 30000;
+    this.assemble = this.reduced ? 1 : 0;
     this.buildSphere(count);
     this.buildNeuralGraph(opts.low ? 140 : 230);
     this.buildChip();
@@ -197,6 +205,11 @@ export class NeuralCore {
   /** A short shockwave through the core (wake word heard). */
   wake() {
     this.w.wake = 1;
+  }
+
+  /** Screen position (px) and radius of the core every frame — the HUD arcs follow it. */
+  onCore(cb: (c: { x: number; y: number; r: number }) => void) {
+    this.coreCb = cb;
   }
 
   onLabels(cb: (l: LabelPos[]) => void) {
@@ -264,6 +277,7 @@ export class NeuralCore {
   private buildSphere(n: number) {
     const pos = new Float32Array(n * 3);
     const rand = new Float32Array(n);
+    const scatter = new Float32Array(n * 3);
     const golden = Math.PI * (3 - Math.sqrt(5));
     const r = rng(7);
     for (let i = 0; i < n; i++) {
@@ -273,10 +287,14 @@ export class NeuralCore {
       const jitter = 1 + (r() - 0.5) * 0.04;
       pos.set([Math.cos(th) * rad * jitter, y * jitter, Math.sin(th) * rad * jitter], i * 3);
       rand[i] = r();
+      // where each particle starts before the core assembles itself
+      const d = new THREE.Vector3(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1).normalize().multiplyScalar(3 + r() * 6);
+      scatter.set([d.x, d.y - 1.5, d.z], i * 3);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     geo.setAttribute("aRand", new THREE.BufferAttribute(rand, 1));
+    geo.setAttribute("aScatter", new THREE.BufferAttribute(scatter, 3));
     this.sphereMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
@@ -288,6 +306,7 @@ export class NeuralCore {
         uThink: { value: 0 },
         uSpeak: { value: 0 },
         uWake: { value: 0 },
+        uAssemble: { value: 0 },
         uPixel: { value: this.renderer.getPixelRatio() },
         uCyan: { value: C.cyan },
         uMagenta: { value: C.magenta },
@@ -296,7 +315,8 @@ export class NeuralCore {
       },
       vertexShader: /* glsl */ `
         ${NOISE}
-        uniform float uTime,uLevel,uListen,uThink,uSpeak,uWake,uPixel;
+        uniform float uTime,uLevel,uListen,uThink,uSpeak,uWake,uPixel,uAssemble;
+        attribute vec3 aScatter;
         uniform vec3 uCyan,uMagenta,uBlue,uViolet;
         attribute float aRand;
         varying vec3 vColor; varying float vAlpha;
@@ -313,6 +333,12 @@ export class NeuralCore {
           p *= 1.0 + disp + wave;
           // breathing
           p *= 1.0 + sin(t*0.9)*0.012;
+          // power-on: particles fly in from a scattered cloud, each on its own delay, spiralling into place
+          float ka = clamp((uAssemble - aRand*0.35) / 0.65, 0.0, 1.0);
+          ka = 1.0 - pow(1.0 - ka, 3.0);
+          float spin = (1.0 - ka) * 3.0;
+          vec3 sc = vec3(aScatter.x*cos(spin) - aScatter.z*sin(spin), aScatter.y, aScatter.x*sin(spin) + aScatter.z*cos(spin));
+          p = mix(sc, p, ka);
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mv;
           float size = (1.4 + aRand*2.2 + max(disp,0.0)*14.0 + uLevel*1.5) * uPixel;
@@ -336,6 +362,17 @@ export class NeuralCore {
           gl_FragColor = vec4(vColor, a * vAlpha);
         }`,
     });
+    // audio equaliser rings around the core (they bloom with your voice and JARVIS's)
+    const ring = (color: THREE.Color, opacity: number) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(EQ_POINTS * 3), 3));
+      const l = new THREE.LineLoop(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
+      l.frustumCulled = false;
+      this.scene.add(l);
+      return l;
+    };
+    this.eq = ring(C.cyan, 0.75);
+    this.eq2 = ring(C.magenta, 0.45);
     const pts = new THREE.Points(geo, this.sphereMat);
     pts.frustumCulled = false;
     this.core.add(pts);
@@ -494,6 +531,33 @@ export class NeuralCore {
     this.scene.add(this.dust);
   }
 
+  /** Two counter-rotating rings whose radius ripples with the voice level (idle: a slow, barely-there breath). */
+  private updateEqualiser(t: number) {
+    const lvl = this.level;
+    const active = Math.max(this.w.listen * 0.5, this.w.speak, this.w.think * 0.35);
+    const grow = this.assemble;
+    const center = new THREE.Vector3();
+    this.core.getWorldPosition(center);
+    const q = this.camera.quaternion;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+    const draw = (line: THREE.LineLoop, base: number, phase: number, gain: number) => {
+      const pos = line.geometry.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < EQ_POINTS; i++) {
+        const a = (i / EQ_POINTS) * Math.PI * 2;
+        const wave = Math.sin(a * 6 + t * 3 + phase) * 0.5 + Math.sin(a * 13 - t * 5.3 + phase) * 0.3 + Math.sin(a * 29 + t * 8.1) * 0.2;
+        const r = (base + Math.abs(wave) * (0.02 + lvl * gain * (0.2 + active))) * grow;
+        const x = Math.cos(a + t * 0.05 * (phase ? -1 : 1)) * r;
+        const y = Math.sin(a + t * 0.05 * (phase ? -1 : 1)) * r;
+        pos.setXYZ(i, center.x + right.x * x + up.x * y, center.y + right.y * x + up.y * y, center.z + right.z * x + up.z * y);
+      }
+      pos.needsUpdate = true;
+      (line.material as THREE.LineBasicMaterial).opacity = (0.18 + active * 0.6 + lvl * 0.3) * (phase ? 0.6 : 1) * grow;
+    };
+    draw(this.eq, 1.3, 0, 1);
+    draw(this.eq2, 1.38, 1.7, 0.7);
+  }
+
   // ── loop ─────────────────────────────────────────────────────────────────
 
   private resize = () => {
@@ -543,6 +607,10 @@ export class NeuralCore {
     su.uThink.value = this.w.think;
     su.uSpeak.value = this.w.speak;
     su.uWake.value = this.w.wake;
+    // wall-clock, so the power-on takes ~2.6 s even on a slow GPU
+    this.assemble = this.reduced ? 1 : Math.min(1, (performance.now() - this.bornAt) / 2600);
+    su.uAssemble.value = this.assemble;
+    this.updateEqualiser(t);
 
     this.synapseMat.uniforms.uTime.value = t;
     this.synapseMat.uniforms.uSpeed.value = 0.35 + this.w.think * 1.4 + this.w.speak * 0.4;
@@ -589,6 +657,18 @@ export class NeuralCore {
       labels.push({ id: s.info.id, label: s.info.label, status: s.info.status, x: (tmp.x * 0.5 + 0.5) * 100, y: (-tmp.y * 0.5 + 0.5) * 100, depth, flash: s.flash });
     }
     this.labelCb?.(labels);
+    if (this.coreCb) {
+      const c = new THREE.Vector3();
+      this.core.getWorldPosition(c);
+      const edge = c.clone().add(new THREE.Vector3(1.15, 0, 0).applyQuaternion(this.camera.quaternion));
+      c.project(this.camera);
+      edge.project(this.camera);
+      const w = this.canvas.clientWidth || window.innerWidth;
+      const h = this.canvas.clientHeight || window.innerHeight;
+      const x = (c.x * 0.5 + 0.5) * w;
+      const y = (-c.y * 0.5 + 0.5) * h;
+      this.coreCb({ x, y, r: Math.abs((edge.x * 0.5 + 0.5) * w - x) });
+    }
     this.composer.render(dt);
   };
 }

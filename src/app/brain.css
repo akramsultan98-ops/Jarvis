@@ -1073,3 +1073,401 @@
   background: rgba(124, 255, 150, 0.14);
   color: #7cff96;
 }
+
+/* left panel tabs */
+.jv-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--jv-line);
+  border-radius: 8px;
+}
+
+.jv-tabs button {
+  flex: 1;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--jv-muted);
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.jv-tabs button.is-on {
+  background: rgba(56, 232, 255, 0.12);
+  color: var(--jv-cyan);
+  box-shadow: inset 0 0 0 1px rgba(56, 232, 255, 0.35);
+}
+
+.jv-tabs b {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  margin-inline-start: 4px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--jv-mag);
+  color: #fff;
+  font-size: 9px;
+  letter-spacing: 0;
+  box-shadow: 0 0 10px rgba(255, 63, 216, 0.7);
+}
+
+/* what needs you */
+.jv-attention {
+  display: grid;
+  gap: 8px;
+  max-height: min(52vh, 460px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.jv-attention ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.jv-attention li {
+  display: grid;
+  grid-template-columns: 8px 1fr;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(56, 232, 255, 0.05);
+  border: 1px solid transparent;
+  animation: jv-slide-in 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.jv-attention li:hover {
+  border-color: var(--jv-line);
+}
+
+.jv-attention li > i {
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--jv-cyan);
+}
+
+.jv-attention li > i[data-p="high"] {
+  background: var(--jv-mag);
+  box-shadow: 0 0 10px var(--jv-mag);
+  animation: jv-pulse 1.4s ease-in-out infinite;
+}
+
+.jv-attention li > i[data-p="mid"] {
+  background: var(--jv-amber);
+}
+
+.jv-attention li span {
+  display: block;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.35;
+  color: #fff;
+}
+
+.jv-attention li small {
+  display: block;
+  margin-top: 2px;
+  color: var(--jv-muted);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.jv-att-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.jv-att-actions button,
+.jv-att-actions a {
+  padding: 2px 8px;
+  border: 1px solid var(--jv-line);
+  border-radius: 999px;
+  background: none;
+  color: var(--jv-cyan);
+  font: inherit;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.jv-att-actions button:hover,
+.jv-att-actions a:hover {
+  border-color: var(--jv-cyan);
+  box-shadow: 0 0 10px rgba(56, 232, 255, 0.35);
+}
+
+@keyframes jv-slide-in {
+  from {
+    opacity: 0;
+    translate: -14px 0;
+    filter: blur(4px);
+  }
+}
+
+/* voice settings */
+.jv-toggles button.is-on {
+  border-color: var(--jv-cyan);
+  color: var(--jv-cyan);
+}
+
+.jv-settings {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: calc(100% + 10px);
+  width: min(360px, calc(100vw - 32px));
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--jv-line);
+  border-radius: 12px;
+  background: rgba(3, 8, 16, 0.94);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 0 40px rgba(0, 0, 0, 0.5), 0 0 24px rgba(56, 232, 255, 0.12);
+  animation: jv-rise 0.25s ease-out both;
+}
+
+.jv-settings .jv-panel-title {
+  padding: 0;
+}
+
+.jv-settings label {
+  display: grid;
+  gap: 4px;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--jv-muted);
+  text-transform: uppercase;
+}
+
+.jv-settings select {
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--jv-line);
+  background: rgba(2, 8, 16, 0.9);
+  color: #fff;
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.jv-settings input[type="range"] {
+  accent-color: var(--jv-cyan);
+}
+
+.jv-settings-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jv-settings-row button {
+  flex: 1;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--jv-line);
+  background: rgba(56, 232, 255, 0.06);
+  color: var(--jv-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.jv-settings-row button:first-child {
+  border-color: var(--jv-cyan);
+  color: var(--jv-cyan);
+}
+
+@keyframes jv-rise {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+/* HUD arcs that orbit the core (position/size set every frame from the 3D scene) */
+.jv-arcs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 1.2s ease 1.6s;
+}
+
+.is-live .jv-arcs,
+.jv-root:not(.is-live) .jv-arcs {
+  opacity: 0.9;
+}
+
+.jv-arcs svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.jv-arcs circle {
+  fill: none;
+  stroke-linecap: round;
+  transform-origin: 100px 100px;
+  transform-box: view-box;
+}
+
+.jv-arcs .a1 {
+  stroke: rgba(56, 232, 255, 0.55);
+  stroke-width: 0.6;
+  stroke-dasharray: 40 18 6 18 90 30;
+  animation: jv-spin 26s linear infinite;
+}
+
+.jv-arcs .a2 {
+  stroke: rgba(255, 63, 216, 0.45);
+  stroke-width: 1.4;
+  stroke-dasharray: 2 6;
+  animation: jv-spin 40s linear infinite reverse;
+}
+
+.jv-arcs .a3 {
+  stroke: rgba(56, 232, 255, 0.25);
+  stroke-width: 0.4;
+  stroke-dasharray: 120 60 20 60;
+  animation: jv-spin 18s linear infinite;
+}
+
+.jv-arcs .a4 {
+  stroke: rgba(56, 232, 255, 0.18);
+  stroke-width: 0.3;
+}
+
+.jv-arcs .ticks {
+  stroke: rgba(56, 232, 255, 0.35);
+  stroke-width: 0.5;
+  transform-origin: 100px 100px;
+  transform-box: view-box;
+  animation: jv-spin 90s linear infinite reverse;
+}
+
+.jv-thinking .jv-arcs .a1 {
+  stroke: rgba(255, 63, 216, 0.75);
+  animation-duration: 5s;
+}
+
+.jv-thinking .jv-arcs .a3 {
+  animation-duration: 3.5s;
+}
+
+.jv-listening .jv-arcs .a2 {
+  stroke: rgba(56, 232, 255, 0.8);
+  animation-duration: 12s;
+}
+
+.jv-speaking .jv-arcs .a1,
+.jv-speaking .jv-arcs .a2 {
+  animation-duration: 8s;
+}
+
+@keyframes jv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* panels arrive like a HUD powering up */
+.is-live .jv-systems {
+  animation: jv-panel-in-start 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both;
+}
+
+.is-live .jv-log {
+  animation: jv-panel-in-end 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) 0.35s both;
+}
+
+.is-live .jv-pipeline li {
+  animation: jv-rise 0.5s ease-out both;
+}
+
+.is-live .jv-pipeline li:nth-child(2) { animation-delay: 0.08s; }
+.is-live .jv-pipeline li:nth-child(3) { animation-delay: 0.16s; }
+.is-live .jv-pipeline li:nth-child(4) { animation-delay: 0.24s; }
+.is-live .jv-pipeline li:nth-child(5) { animation-delay: 0.32s; }
+.is-live .jv-pipeline li:nth-child(6) { animation-delay: 0.4s; }
+
+.is-live .jv-bar {
+  animation: jv-bar-in 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) 0.5s both;
+}
+
+.jv-caption {
+  animation: jv-rise 0.3s ease-out both;
+}
+
+@keyframes jv-panel-in-start {
+  from {
+    opacity: 0;
+    translate: -40px 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes jv-panel-in-end {
+  from {
+    opacity: 0;
+    translate: 40px 0;
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes jv-bar-in {
+  from {
+    opacity: 0;
+    translate: -50% 24px;
+  }
+  to {
+    translate: -50% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jv-arcs circle,
+  .jv-arcs .ticks,
+  .is-live .jv-systems,
+  .is-live .jv-log,
+  .is-live .jv-bar,
+  .is-live .jv-pipeline li,
+  .jv-attention li {
+    animation: none;
+  }
+}
+
+@media (max-width: 820px) {
+  .is-live .jv-systems,
+  .is-live .jv-log {
+    animation: none;
+  }
+}
+
+.jv-attention li small {
+  max-width: none;
+  white-space: normal;
+  overflow: visible;
+}

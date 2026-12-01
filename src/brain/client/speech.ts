@@ -75,38 +75,47 @@ export interface VoiceLike {
   localService?: boolean;
 }
 
+const MALE = /\b(ryan|thomas|george|oliver|alfie|elliot|andrew|brian|christopher|eric|guy|roger|steffan|davis|tony|jason|daniel|arthur|david|mark|james|william|liam|shakir|hamed|naayf|male)\b/i;
+const FEMALE = /\b(sonia|libby|maisie|abbi|bella|hollie|olivia|aria|ava|emma|jenny|michelle|ana|nancy|sara|jane|zira|hazel|susan|catherine|salma|zariyah|hoda|amira|female|samantha|karen|moira|tessa|serena)\b/i;
+
 /**
- * Scores a speech-synthesis voice for JARVIS. Neural voices ("Natural"/"Neural"/"Online", e.g. Microsoft Edge's
- * Andrew, Ava, Ryan or Salma/Shakir for Egyptian Arabic) sound human; classic local voices sound robotic.
- * Returns -1 for a voice in the wrong language.
+ * Scores a speech-synthesis voice for JARVIS — a calm British male, like the films. Neural voices
+ * ("Natural"/"Neural"/"Online", e.g. Microsoft Edge's Ryan or Thomas, Shakir for Egyptian Arabic) sound human;
+ * classic local voices sound robotic. Returns null for a voice in the wrong language.
  */
-export function scoreVoice(v: VoiceLike, lang: "en" | "ar"): number {
-  const l = v.lang.toLowerCase();
-  if (!l.startsWith(lang)) return -1;
+export function scoreVoice(v: VoiceLike, lang: "en" | "ar"): number | null {
+  const l = v.lang.toLowerCase().replace("_", "-");
+  if (!l.startsWith(lang)) return null;
   let score = 0;
   if (/natural|neural/i.test(v.name)) score += 100;
   if (/online/i.test(v.name)) score += 40;
-  if (/google/i.test(v.name)) score += 20;
+  if (/google/i.test(v.name)) score += 15;
+  if (MALE.test(v.name)) score += 60;
+  if (FEMALE.test(v.name)) score -= 80;
   if (lang === "ar") {
     if (l === "ar-eg") score += 30;
-    if (/salma|shakir/i.test(v.name)) score += 10;
+    if (/shakir/i.test(v.name)) score += 10;
   } else {
-    if (/andrew|brian|ryan|guy|christopher|eric|daniel|arthur|thomas/i.test(v.name)) score += 15;
-    if (l === "en-gb") score += 8;
+    if (l === "en-gb") score += 25; // British, like JARVIS
+    if (/ryan/i.test(v.name)) score += 20;
+    if (/thomas/i.test(v.name)) score += 12;
     if (l === "en-us") score += 5;
   }
   return score;
 }
 
 export function pickBestVoice<T extends VoiceLike>(voices: T[], lang: "en" | "ar"): T | null {
-  let best: T | null = null;
-  let top = -1;
-  for (const v of voices) {
-    const sc = scoreVoice(v, lang);
-    if (sc > top) {
-      top = sc;
-      best = v;
-    }
-  }
-  return best;
+  return rankVoices(voices, lang)[0] ?? null;
 }
+
+/** All voices of a language, best first (for the voice picker). */
+export function rankVoices<T extends VoiceLike>(voices: T[], lang: "en" | "ar"): T[] {
+  return voices
+    .map((v) => ({ v, s: scoreVoice(v, lang) }))
+    .filter((x): x is { v: T; s: number } => x.s !== null)
+    .sort((a, b) => b.s - a.s || a.v.name.localeCompare(b.v.name))
+    .map((x) => x.v);
+}
+
+export const isNaturalVoice = (name: string) => /natural|neural|online/i.test(name);
+export const isMaleVoice = (name: string) => MALE.test(name) && !FEMALE.test(name);

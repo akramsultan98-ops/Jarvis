@@ -278,7 +278,19 @@ test("voices: each sentence uses its own language, and natural (neural) voices w
     { name: "Microsoft Andrew Online (Natural) - English (United States)", lang: "en-US" },
   ];
   assert.equal(pickBestVoice(voices, "en")?.name, "Microsoft Andrew Online (Natural) - English (United States)");
-  assert.equal(pickBestVoice(voices, "ar")?.name, "Microsoft Salma Online (Natural) - Arabic (Egypt)");
-  assert.equal(pickBestVoice(voices.slice(2, 4), "en")?.name, "Google US English");
+  assert.equal(pickBestVoice(voices, "ar")?.name, "Microsoft Salma Online (Natural) - Arabic (Egypt)", "a natural voice beats a robotic one");
+  // JARVIS is a British man: Ryan beats Andrew, and male beats female when both are natural
+  const edge = [
+    ...voices,
+    { name: "Microsoft Sonia Online (Natural) - English (United Kingdom)", lang: "en-GB" },
+    { name: "Microsoft Ryan Online (Natural) - English (United Kingdom)", lang: "en-GB" },
+    { name: "Microsoft Shakir Online (Natural) - Arabic (Egypt)", lang: "ar-EG" },
+  ];
+  assert.equal(pickBestVoice(edge, "en")?.name, "Microsoft Ryan Online (Natural) - English (United Kingdom)");
+  assert.equal(pickBestVoice(edge, "ar")?.name, "Microsoft Shakir Online (Natural) - Arabic (Egypt)");
+  const { rankVoices } = await import("../src/brain/client/speech.ts");
+  assert.ok(rankVoices(edge, "en").findIndex((v) => /Sonia/.test(v.name)) > rankVoices(edge, "en").findIndex((v) => /Andrew/.test(v.name)), "female voices rank below male ones");
+  assert.equal(pickBestVoice([{ name: "Microsoft Hoda - Arabic (Egypt)", lang: "ar-EG" }], "ar")?.name, "Microsoft Hoda - Arabic (Egypt)", "the only voice is still used");
+  assert.equal(pickBestVoice(voices.slice(2, 4), "en")?.name, "Microsoft David - English (United States)", "a male voice is preferred when nothing natural exists");
   assert.equal(pickBestVoice([], "ar"), null);
 });
