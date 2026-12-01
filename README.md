@@ -39,7 +39,7 @@ Greetings skip the reasoning core (faster); if the reasoning model is missing, t
 OPENROUTER_API_KEY=sk-or-v1-...
 ```
 
-Both cores switch to **Hermes 4 405B** (`nousresearch/hermes-4-405b`, ~$1 / $3 per million tokens in / out); the reasoning core runs with Hermes 4's thinking mode on. If OpenRouter fails or the credit runs out, local Ollama Hermes answers instead (when installed). The boot log shows each core, where it runs, the remaining credit (for keys with a limit) and the offline backup. Set a spending limit on the key in the OpenRouter dashboard. With OpenRouter, your questions and the memory briefing are sent to OpenRouter and the model host.
+Both cores then run on **free models first** — `nvidia/nemotron-3-ultra-550b-a55b:free`, then `google/gemma-4-31b-it:free` — and only when every free model is busy or rate-limited on **paid Hermes 4 405B** (`nousresearch/hermes-4-405b`, ~$1 / $3 per million tokens), with an on-screen notice whenever credit is used (`HERMES_PAID_FALLBACK=off` to never pay). OpenRouter's free tier allows 50 requests a day, or 1000 a day once $10 of credit has been bought in total; a question takes about 2–3 requests. Free model providers must be allowed in openrouter.ai/settings/privacy. `HERMES_MODEL` / `HERMES_THINK_MODEL` take comma-separated chains if you want other models. If OpenRouter fails or the credit runs out, local Ollama Hermes answers instead (when installed). The boot log shows each core, where it runs, the remaining credit (for keys with a limit) and the offline backup. Set a spending limit on the key in the OpenRouter dashboard. With OpenRouter, your questions and the memory briefing are sent to OpenRouter and the model host.
 
 **Free & offline:** no key — Ollama on this PC:
 

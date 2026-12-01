@@ -28,10 +28,13 @@ export type BrainId = "claude" | "hermes";
 export interface HermesConfig {
   /** OpenAI-compatible endpoint: Ollama (default, local & free), LM Studio, OpenRouter, Nous API… */
   baseUrl: string;
-  /** Accuracy core: executes — calls tools, checks facts, writes the answer. */
+  /** Accuracy core: executes — calls tools, checks facts, writes the answer. First entry of `models`. */
   model: string;
+  /** Accuracy-core models tried in order (busy / rate-limited / unavailable → next). */
+  models: string[];
   /** Reasoning core: plans only — never calls tools, never answers the user. May live on another endpoint. */
   thinkModel: string;
+  thinkModels: string[];
   thinkBaseUrl: string;
   thinkApiKey: string | null;
   /** Local Ollama used when a cloud endpoint (OpenRouter…) fails; null when the primary is already local. */
@@ -120,7 +123,11 @@ export function loadConfig(env: Env = process.env): BrainConfig {
 
 export const OLLAMA_URL = "http://127.0.0.1:11434/v1";
 export const OPENROUTER_URL = "https://openrouter.ai/api/v1";
-export const OPENROUTER_DEFAULT_MODEL = "nousresearch/hermes-4-405b";
+/** Strong free models with tool calling on OpenRouter (free tier: 50 requests/day, 1000/day once $10 of credit was ever bought). */
+export const OPENROUTER_FREE_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free"];
+/** Paid last resort — only used when every free model is busy or rate-limited (HERMES_PAID_FALLBACK=off to never pay). */
+export const OPENROUTER_PAID_MODEL = "nousresearch/hermes-4-405b";
+export const isFreeModel = (m: string) => m.endsWith(":free");
 export const isOpenRouter = (url: string) => /^https:\/\/openrouter\.ai\//.test(url);
 export const isLocalUrl = (url: string) => {
   try {
@@ -133,7 +140,9 @@ export const isLocalUrl = (url: string) => {
 /**
  * Hermes endpoints. Zero-config paths:
  *  - nothing set → both cores on local Ollama (hermes3), free;
- *  - OPENROUTER_API_KEY set → both cores on OpenRouter (Hermes 4 405B), local Ollama as automatic fallback.
+ *  - OPENROUTER_API_KEY set → both cores on OpenRouter: free models first, paid Hermes 4 405B only as the
+ *    last resort, local Ollama as automatic fallback.
+ * HERMES_MODEL / HERMES_THINK_MODEL accept a comma-separated list, tried in order.
  * Every part can be overridden: HERMES_BASE_URL / HERMES_MODEL / HERMES_API_KEY for the accuracy core,
  * HERMES_THINK_BASE_URL / HERMES_THINK_MODEL / HERMES_THINK_API_KEY for the reasoning core.
  */
@@ -141,18 +150,22 @@ function hermesFrom(env: Env): HermesConfig {
   const orKey = env.OPENROUTER_API_KEY?.trim() || null;
   const trim = (u: string) => u.replace(/\/+$/, "");
   const keyFor = (url: string, explicit: string | undefined) => explicit?.trim() || (isOpenRouter(url) ? orKey : null);
-  const modelFor = (url: string) => (isOpenRouter(url) ? OPENROUTER_DEFAULT_MODEL : "hermes3");
+  const paid = env.HERMES_PAID_FALLBACK !== "off";
+  const chainFor = (url: string) => (isOpenRouter(url) ? [...OPENROUTER_FREE_MODELS, ...(paid ? [OPENROUTER_PAID_MODEL] : [])] : ["hermes3"]);
+  const list = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
   const baseUrl = trim(isHttpsUrl(env.HERMES_BASE_URL) ? env.HERMES_BASE_URL : orKey ? OPENROUTER_URL : OLLAMA_URL);
-  const model = env.HERMES_MODEL?.trim() || modelFor(baseUrl);
+  const models = list(env.HERMES_MODEL).length ? list(env.HERMES_MODEL) : chainFor(baseUrl);
   const thinkBaseUrl = trim(isHttpsUrl(env.HERMES_THINK_BASE_URL) ? env.HERMES_THINK_BASE_URL : baseUrl);
-  const thinkModel = env.HERMES_THINK_MODEL?.trim() || (thinkBaseUrl === baseUrl ? model : modelFor(thinkBaseUrl));
+  const thinkModels = list(env.HERMES_THINK_MODEL).length ? list(env.HERMES_THINK_MODEL) : thinkBaseUrl === baseUrl ? models : chainFor(thinkBaseUrl);
   const anyCloud = !isLocalUrl(baseUrl) || !isLocalUrl(thinkBaseUrl);
   return {
     baseUrl,
-    model,
+    model: models[0],
+    models,
     apiKey: keyFor(baseUrl, env.HERMES_API_KEY),
     thinkBaseUrl,
-    thinkModel,
+    thinkModel: thinkModels[0],
+    thinkModels,
     thinkApiKey: keyFor(thinkBaseUrl, env.HERMES_THINK_API_KEY ?? (thinkBaseUrl === baseUrl ? env.HERMES_API_KEY : undefined)),
     think: env.HERMES_THINK !== "off" && env.HERMES_THINK !== "0",
     localFallback: anyCloud && env.HERMES_LOCAL_FALLBACK !== "off" ? { baseUrl: OLLAMA_URL, model: env.HERMES_LOCAL_MODEL?.trim() || "hermes3" } : null,
@@ -163,7 +176,7 @@ function hermesFrom(env: Env): HermesConfig {
 export function withLocalHermes(cfg: BrainConfig): BrainConfig {
   const fb = cfg.hermes.localFallback;
   if (!fb) return cfg;
-  return { ...cfg, hermes: { ...cfg.hermes, baseUrl: fb.baseUrl, model: fb.model, apiKey: null, thinkBaseUrl: fb.baseUrl, thinkModel: fb.model, thinkApiKey: null, localFallback: null } };
+  return { ...cfg, hermes: { ...cfg.hermes, baseUrl: fb.baseUrl, model: fb.model, models: [fb.model], apiKey: null, thinkBaseUrl: fb.baseUrl, thinkModel: fb.model, thinkModels: [fb.model], thinkApiKey: null, localFallback: null } };
 }
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);

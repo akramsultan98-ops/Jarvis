@@ -7,7 +7,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { loadConfig, withLocalHermes, type BrainConfig } from "../src/brain/server/config.ts";
 import { MemoryStore } from "../src/brain/server/memory.ts";
-import { TagSplitter, hermesStatus, parseTextToolCall, thinkHermes, toOpenAITools } from "../src/brain/server/hermes.ts";
+import { TagSplitter, hermesStatus, parseTextToolCall, postChain, thinkHermes, toOpenAITools } from "../src/brain/server/hermes.ts";
 import { answer, pickBrain, type BrainDeps } from "../src/brain/server/router.ts";
 import type { BrainEvent } from "../src/brain/types.ts";
 
@@ -220,11 +220,14 @@ test("dual core: greetings skip planning; a missing reasoning model never blocks
   }
 });
 
-test("OpenRouter: one key switches both cores to Hermes 4 405B, with local Ollama as fallback", () => {
+test("OpenRouter: one key → free models first, paid Hermes 4 405B last, local Ollama as fallback", () => {
   const c = loadConfig({ OPENROUTER_API_KEY: "or-key" }).hermes;
   assert.equal(c.baseUrl, "https://openrouter.ai/api/v1");
-  assert.equal(c.model, "nousresearch/hermes-4-405b");
-  assert.equal(c.thinkModel, "nousresearch/hermes-4-405b");
+  assert.deepEqual(c.models, ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free", "nousresearch/hermes-4-405b"]);
+  assert.equal(c.model, "nvidia/nemotron-3-ultra-550b-a55b:free");
+  assert.deepEqual(c.thinkModels, c.models);
+  assert.ok(loadConfig({ OPENROUTER_API_KEY: "k", HERMES_PAID_FALLBACK: "off" }).hermes.models.every((m) => m.endsWith(":free")), "never pay when paid fallback is off");
+  assert.deepEqual(loadConfig({ OPENROUTER_API_KEY: "k", HERMES_MODEL: "a/x:free, b/y" }).hermes.models, ["a/x:free", "b/y"]);
   assert.equal(c.apiKey, "or-key");
   assert.equal(c.thinkApiKey, "or-key");
   assert.deepEqual(c.localFallback, { baseUrl: "http://127.0.0.1:11434/v1", model: "hermes3" });
@@ -237,7 +240,7 @@ test("OpenRouter: one key switches both cores to Hermes 4 405B, with local Ollam
   const m = loadConfig({ OPENROUTER_API_KEY: "or-key", HERMES_BASE_URL: "http://127.0.0.1:11434/v1", HERMES_THINK_BASE_URL: "https://openrouter.ai/api/v1" }).hermes;
   assert.equal(m.model, "hermes3");
   assert.equal(m.apiKey, null);
-  assert.equal(m.thinkModel, "nousresearch/hermes-4-405b");
+  assert.equal(m.thinkModel, "nvidia/nemotron-3-ultra-550b-a55b:free");
   assert.equal(m.thinkApiKey, "or-key");
   const local = withLocalHermes(loadConfig({ OPENROUTER_API_KEY: "or-key" }));
   assert.equal(local.hermes.baseUrl, "http://127.0.0.1:11434/v1");
@@ -267,4 +270,55 @@ test("cloud Hermes failing (no credit) hands the question to local Hermes; cloud
   seen.length = 0;
   await collect(answer([{ role: "user", content: "hi" }], cfg, "auto", undefined, { ...deps, hermesUp: async () => ({ primary: false, local: true }) }));
   assert.deepEqual(seen, ["http://127.0.0.1:11434/v1"]);
+});
+
+test("model chain: a busy or rate-limited model hands over to the next; a refused key stops at once", async () => {
+  const seen: string[] = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const model = (JSON.parse(raw) as { model: string }).model;
+      seen.push(model);
+      if (model === "busy:free") {
+        res.writeHead(429, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "Rate limit exceeded: free-models-per-day" } }));
+      }
+      if (model === "gone:free") {
+        res.writeHead(404, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "No endpoints found" } }));
+      }
+      if (model === "badkey") {
+        res.writeHead(401, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "User not found." } }));
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(chunk({ content: `answer from ${model}` }, "stop") + "data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  try {
+    const r = await postChain(base, null, ["busy:free", "gone:free", "good:free", "paid"], { stream: true });
+    assert.equal(r.model, "good:free");
+    assert.equal(r.res.status, 200);
+    assert.deepEqual(seen, ["busy:free", "gone:free", "good:free"], "the paid model was never called");
+    assert.equal(r.skipped.length, 2);
+    seen.length = 0;
+    const k = await postChain(base, null, ["badkey", "good:free"], {});
+    assert.equal(k.res.status, 401, "a rejected key is reported, not hidden by trying other models");
+    assert.deepEqual(seen, ["badkey"]);
+    const allBusy = await postChain(base, null, ["busy:free", "busy:free"], {});
+    assert.equal(allBusy.res.status, 429, "the last model's error is returned when every model is busy");
+
+    // end to end: the answer comes from the first free model that is available, and says which one served it
+    const cfg = loadConfig({ JARVIS_DATA_DIR: tmp(), HERMES_BASE_URL: base, HERMES_MODEL: "busy:free,good:free", HERMES_THINK: "off" });
+    const ev = await collect(thinkHermes([{ role: "user", content: "what's on my list?" }], cfg));
+    assert.equal(textOf(ev), "answer from good:free");
+    const done = ev.at(-1) as { type: string; model?: string; servedBy?: string };
+    assert.equal(done.model, "good:free");
+    assert.equal(done.servedBy, "good:free");
+  } finally {
+    server.close();
+  }
 });

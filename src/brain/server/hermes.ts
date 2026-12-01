@@ -1,4 +1,4 @@
-import { isLocalUrl, isOpenRouter, type BrainConfig } from "./config.ts";
+import { isFreeModel, isLocalUrl, isOpenRouter, type BrainConfig } from "./config.ts";
 import type { BrainEvent, ChatTurn } from "../types.ts";
 import { MemoryStore, memoryBriefing } from "./memory.ts";
 import { ToolInputError, connectorFor, runTool, toolDefinitions } from "./tools.ts";
@@ -250,6 +250,35 @@ function post(baseUrl: string, apiKey: string | null, body: unknown, signal?: Ab
   });
 }
 
+/** Statuses that mean "this model can't serve right now" — the next model in the chain is tried. */
+const NEXT_MODEL = new Set([402, 404, 408, 409, 429, 500, 502, 503, 504]);
+const short = (m: string) => m.split("/").pop()!;
+
+/**
+ * Sends the request to each model of the chain in turn until one accepts it. Free models are often busy or
+ * rate-limited; the chain keeps JARVIS answering. A refused key (401/403) or a bad request stops at once.
+ */
+export async function postChain(baseUrl: string, apiKey: string | null, models: string[], body: Record<string, unknown>, signal?: AbortSignal): Promise<{ res: Response; model: string; skipped: string[] }> {
+  const skipped: string[] = [];
+  let lastErr: unknown = null;
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const last = i === models.length - 1;
+    try {
+      const res = await post(baseUrl, apiKey, { ...body, model }, signal);
+      if (res.ok || last || !NEXT_MODEL.has(res.status)) return { res, model, skipped };
+      skipped.push(`${short(model)} ${res.status === 429 ? "busy/limit reached" : res.status}`);
+      await res.body?.cancel().catch(() => undefined);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastErr = err;
+      skipped.push(`${short(model)} unreachable`);
+      if (last) throw err;
+    }
+  }
+  throw lastErr ?? new Error("no model available");
+}
+
 /** Human-readable name of where a core runs, for error messages. */
 const where = (url: string) => (isOpenRouter(url) ? "OpenRouter" : isLocalUrl(url) ? "Ollama" : new URL(url).host);
 
@@ -259,14 +288,14 @@ async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, t
   const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
   const system = `${PLANNER}\n\nTools the accuracy core can use:\n${toolList}\nNot available in this mode: web search, mail, calendar.\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${briefing}`;
   const turns = convo.filter((m): m is { role: "user" | "assistant"; content: string } => m.role === "user" || m.role === "assistant").slice(-8);
-  yield { type: "thinking", text: `[reasoning core · ${cfg.hermes.thinkModel}]\n` };
   let res: Response;
+  let usedModel = cfg.hermes.thinkModel;
   try {
-    res = await post(
+    const r = await postChain(
       cfg.hermes.thinkBaseUrl,
       cfg.hermes.thinkApiKey,
+      cfg.hermes.thinkModels,
       {
-        model: cfg.hermes.thinkModel,
         stream: true,
         temperature: 0.4,
         max_tokens: 2000,
@@ -276,6 +305,10 @@ async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, t
       },
       signal,
     );
+    res = r.res;
+    usedModel = r.model;
+    if (r.skipped.length) yield { type: "thinking", text: `(skipped: ${r.skipped.join(", ")})\n` };
+    yield { type: "thinking", text: `[reasoning core · ${short(usedModel)}]\n` };
   } catch {
     if (!signal?.aborted) yield { type: "thinking", text: "(reasoning core unreachable — answering directly)\n" };
     return "";
@@ -286,7 +319,7 @@ async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, t
       type: "thinking",
       text:
         res.status === 404 && local
-          ? `(reasoning model "${cfg.hermes.thinkModel}" not installed — run: ollama pull ${cfg.hermes.thinkModel})\n`
+          ? `(reasoning model "${usedModel}" not installed — run: ollama pull ${usedModel})\n`
           : res.status === 402
             ? "(reasoning core: no OpenRouter credit left — answering directly)\n"
             : `(reasoning core: ${where(cfg.hermes.thinkBaseUrl)} returned ${res.status} — answering directly)\n`,
@@ -337,12 +370,24 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
   if (signal?.aborted) return;
   const planBlock = plan ? `\n\nPlan from your reasoning core (guidance only — it may be wrong; get facts from tools and memory, and never read the plan out to the user):\n${plan}` : "";
   let responded = false;
+  // Once a model answers, later steps of this turn start with it (one voice per answer).
+  let chain = cfg.hermes.models;
+  let usedModel = chain[0];
+  let paidNoticed = false;
   for (let step = 0; step < MAX_STEPS; step++) {
     const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
     const system = `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${memoryBriefing(await memory.read(), 3500)}${planBlock}`;
     let res: Response;
     try {
-      res = await post(cfg.hermes.baseUrl, cfg.hermes.apiKey, { model: cfg.hermes.model, stream: true, temperature: 0.2, max_tokens: 4096, tools, messages: [{ role: "system", content: system }, ...convo] }, signal);
+      const r = await postChain(cfg.hermes.baseUrl, cfg.hermes.apiKey, chain, { stream: true, temperature: 0.2, max_tokens: 4096, tools, messages: [{ role: "system", content: system }, ...convo] }, signal);
+      res = r.res;
+      usedModel = r.model;
+      chain = chain.slice(chain.indexOf(r.model));
+      if (r.skipped.length) yield { type: "thinking", text: `(accuracy core skipped: ${r.skipped.join(", ")})\n` };
+      if (res.ok && isOpenRouter(cfg.hermes.baseUrl) && !isFreeModel(usedModel) && !paidNoticed) {
+        paidNoticed = true;
+        yield { type: "notice", text: `Free models are busy — this answer uses paid credit (${short(usedModel)}).` };
+      }
     } catch (err) {
       if (signal?.aborted) return;
       yield {
@@ -369,12 +414,14 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
         type: "error",
         message:
           res.status === 404 && local
-            ? `Hermes model "${cfg.hermes.model}" was not found. Run: ollama pull ${cfg.hermes.model}`
+            ? `Hermes model "${usedModel}" was not found. Run: ollama pull ${usedModel}`
             : res.status === 401 || res.status === 403
               ? `${where(cfg.hermes.baseUrl)} rejected the API key (${res.status}: ${detail || "no reason given"}). Check OPENROUTER_API_KEY in .env.local is a normal API key from openrouter.ai/keys.`
               : res.status === 402
                 ? `${where(cfg.hermes.baseUrl)} says there is not enough credit (${detail || "402"}). Top up or raise the key limit, or run Hermes locally with Ollama.`
-                : `${where(cfg.hermes.baseUrl)} returned ${res.status}. ${detail}`,
+                : res.status === 429
+                  ? `Every model is busy or today's free limit is used up (${detail || "429"}). Try again later, or add credit on OpenRouter.`
+                  : `${where(cfg.hermes.baseUrl)} returned ${res.status}. ${detail}`,
       };
       return;
     }
@@ -426,7 +473,7 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
     if (!toolCalls.length) {
       for (const a of pendingActions.splice(0)) yield a;
       if (!responded) yield { type: "text", text: "I don't have an answer for that." };
-      yield { type: "done", stopReason: finish === "length" ? "max_tokens" : "end_turn", model: cfg.hermes.model, brain: "hermes", mode: "live" };
+      yield { type: "done", stopReason: finish === "length" ? "max_tokens" : "end_turn", model: usedModel, servedBy: usedModel !== cfg.hermes.model ? short(usedModel) : undefined, brain: "hermes", mode: "live" };
       return;
     }
 
