@@ -306,3 +306,21 @@ test("room noise is not a command: stray domains, numbers and single words are i
   assert.ok(looksIntentional("what is on my calendar"));
   assert.ok(!looksIntentional("hmm"));
 });
+
+test("language: Arabic script and Franco get Egyptian Arabic, English gets English", async () => {
+  const { detectLanguage, languageInstruction } = await import("../src/brain/client/speech.ts");
+  assert.equal(detectLanguage("ازيك يا جارفيس، إيه أخبار الإيميلات؟"), "ar");
+  assert.equal(detectLanguage("ezayak ya jarvis, 3ayz a3raf el emails"), "franco");
+  assert.equal(detectLanguage("momkn t2oly eh el mawa3eed bokra"), "franco");
+  assert.equal(detectLanguage("what are my unread emails?"), "en");
+  assert.equal(detectLanguage("hi Jarvis"), "en");
+  assert.equal(detectLanguage("send the quote for the Aswan gala by 5"), "en", "a number in English text is not Franco");
+  assert.match(languageInstruction("3ayz a3raf el emails"), /Egyptian Arabic using Arabic script/);
+  assert.match(languageInstruction("hello"), /Reply in English/);
+});
+
+test("the core prompt knows the user's name in both languages", () => {
+  const p = corePrompt(loadConfig({ JARVIS_USER_NAME: "Akram", JARVIS_USER_NAME_AR: "أكرم" }));
+  assert.match(p, /You work for Akram \(أكرم in Arabic\)/);
+  assert.match(p, /Franco/);
+});

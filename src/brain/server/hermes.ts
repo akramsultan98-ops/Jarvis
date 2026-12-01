@@ -3,6 +3,7 @@ import type { BrainEvent, ChatTurn } from "../types.ts";
 import { MemoryStore, memoryBriefing } from "./memory.ts";
 import { ToolInputError, connectorFor, runTool, toolDefinitions } from "./tools.ts";
 import { corePrompt, toMessages } from "./brain.ts";
+import { languageInstruction } from "../client/speech.ts";
 
 /**
  * The Hermes brain — Nous Research's open-weight Hermes models through any OpenAI-compatible endpoint.
@@ -409,7 +410,7 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
   let paidNoticed = false;
   for (let step = 0; step < MAX_STEPS; step++) {
     const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
-    const system = `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${memoryBriefing(await memory.read(), 3500)}${planBlock}`;
+    const system = `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${memoryBriefing(await memory.read(), 3500)}${planBlock}\n\n${languageInstruction(lastUser)}`;
     let res: Response;
     try {
       const r = await postChain(

@@ -67,6 +67,8 @@ export interface BrainConfig {
   n8n: { baseUrl: string; apiKey: string } | null;
   allowPublic: boolean;
   userName: string | null;
+  /** The user's name in Arabic script, for Arabic replies and greetings (e.g. أكرم). */
+  userNameAr: string | null;
   timezone: string;
 }
 
@@ -127,6 +129,7 @@ export function loadConfig(env: Env = process.env): BrainConfig {
     n8n: isHttpsUrl(env.N8N_BASE_URL) && env.N8N_API_KEY?.trim() ? { baseUrl: env.N8N_BASE_URL!.trim().replace(/\/+$/, ""), apiKey: env.N8N_API_KEY.trim() } : null,
     allowPublic: env.JARVIS_ALLOW_PUBLIC === "1",
     userName: env.JARVIS_USER_NAME?.trim() || null,
+    userNameAr: env.JARVIS_USER_NAME_AR?.trim() || null,
     timezone: env.JARVIS_TIMEZONE?.trim() || "Africa/Cairo",
   };
 }

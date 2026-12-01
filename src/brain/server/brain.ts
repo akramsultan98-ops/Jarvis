@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BrainConfig } from "./config.ts";
 import type { BrainEvent, ChatTurn } from "../types.ts";
 import { MemoryStore, memoryBriefing } from "./memory.ts";
+import { languageInstruction } from "../client/speech.ts";
 import { ToolInputError, connectorFor, runTool, toolDefinitions } from "./tools.ts";
 
 /**
@@ -15,11 +16,13 @@ const MAX_TURN_CHARS = 8000;
 
 /** Stable instructions — cached across requests (no timestamps or memory in here). */
 export function corePrompt(cfg: BrainConfig): string {
-  const who = cfg.userName ? `You work for ${cfg.userName}.` : "You work for one person, your user.";
+  const who = cfg.userName
+    ? `You work for ${cfg.userName}${cfg.userNameAr ? ` (${cfg.userNameAr} in Arabic)` : ""}. Address him by name now and then, naturally — at the start of a conversation and when it fits, not in every reply.`
+    : "You work for one person, your user.";
   return `You are JARVIS, a personal AI system. ${who} You run their neural core: you talk with them by voice, remember what matters, and reach into their work and personal systems through tools.
 
 How you speak
-Your replies are read aloud by a speech synthesiser and shown as captions. Lead with the answer in one or two short sentences, then stop unless more detail was asked for. Use plain spoken language: no Markdown headings, tables, bullet symbols or code blocks unless the user asks for something written. Say numbers and dates the way a person would. Reply in the language the user spoke (English or Arabic). You can be dry and witty, briefly, never at the expense of accuracy.
+Your replies are read aloud by a speech synthesiser and shown as captions. Lead with the answer in one or two short sentences, then stop unless more detail was asked for. Use plain spoken language: no Markdown headings, tables, bullet symbols or code blocks unless the user asks for something written. Say numbers and dates the way a person would. Always reply in the language of the user's latest message: English gets English; Arabic — whether written in Arabic script or in Latin letters (Franco, e.g. "ezayak", "3ayz") — gets Egyptian Arabic in Arabic script. Switch whenever they switch. You can be dry and witty, briefly, never at the expense of accuracy.
 
 How you stay accurate
 Accuracy matters more than sounding confident. Facts about the user, their work, their schedule, their projects and their data come only from tools or from the memory briefing — never guess them. If a fact needs a system that is not connected, say which connector is missing instead of inventing an answer. When a tool returns data, base your answer on it and name the source briefly ("your memory says…", "EventOps shows…", "according to the web…"). Separate what you know from what you estimate, and say "I'm not sure" when you are not. For current events, prices or anything that may have changed, search the web. Corrections in the memory briefing override your own beliefs.
@@ -31,10 +34,15 @@ How you act
 Your tools are read-only except memory and the task list. Never claim you did something you have no tool for; offer what you can do instead (for example a link with open_link). For anything that would send, buy, delete or change something in the outside world, explain what you would do and ask the user to confirm — the human stays in the loop.`;
 }
 
-function contextPrompt(cfg: BrainConfig, briefing: string): string {
+function contextPrompt(cfg: BrainConfig, briefing: string, lastUser = ""): string {
   const now = new Date();
   const local = now.toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
-  return `Current time: ${local} (${cfg.timezone}).\n\nMemory briefing\n${briefing}`;
+  return `Current time: ${local} (${cfg.timezone}).\n\nMemory briefing\n${briefing}${lastUser ? `\n\n${languageInstruction(lastUser)}` : ""}`;
+}
+
+/** Text of the latest user turn (for the language decision). */
+export function lastUserText(history: ChatTurn[]): string {
+  return [...history].reverse().find((t) => t.role === "user")?.content ?? "";
 }
 
 /** Plain-text browser history → valid Messages API turns (starts with user, alternates, bounded). */
@@ -92,7 +100,7 @@ export async function* think(history: ChatTurn[], cfg: BrainConfig, signal?: Abo
         output_config: { effort: cfg.effort },
         system: [
           { type: "text", text: corePrompt(cfg), cache_control: { type: "ephemeral" } },
-          { type: "text", text: contextPrompt(cfg, briefing) },
+          { type: "text", text: contextPrompt(cfg, briefing, lastUserText(history)) },
         ],
         tools,
         ...(cfg.mcpServers.length ? { mcp_servers: cfg.mcpServers.map((s) => ({ type: "url" as const, ...s })) } : {}),

@@ -33,6 +33,7 @@ export async function GET(req: Request) {
       feedback: doc.feedback.length,
     },
     storage: cfg.ephemeralStorage ? "ephemeral" : "persistent",
+    user: { name: cfg.userName, nameAr: cfg.userNameAr },
     protected: Boolean(cfg.accessToken),
   };
   return Response.json(status, { headers: { "cache-control": "no-store" } });

@@ -72,11 +72,16 @@ const store = {
 /** "MonomythDevelopment/hermes-4.3-36b-tools:latest" → "hermes-4.3-36b-tools" */
 const shortName = (m: string) => m.split("/").pop()!.replace(/:latest$/, "");
 
-function greeting(lang: VoiceLang, demo: boolean) {
+export function greeting(lang: VoiceLang, demo: boolean, user?: { name: string | null; nameAr: string | null } | null) {
   const h = Number(new Date().toLocaleString("en-GB", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }));
-  if (lang.startsWith("ar")) return demo ? "مرحباً. النواة تعمل في وضع العرض التجريبي." : "مرحباً. كل الأنظمة تعمل. كيف أساعدك؟";
+  if (lang.startsWith("ar")) {
+    const name = user?.nameAr ?? user?.name;
+    const hello = `${h < 12 ? "صباح الخير" : "مساء الخير"}${name ? ` يا ${name}` : ""}.`;
+    return demo ? `${hello} النواة شغالة في وضع التجربة.` : `${hello} كل الأنظمة شغالة. أقدر أساعدك في إيه؟`;
+  }
   const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-  return demo ? `${part}. Neural core online, in demo mode.` : `${part}. All systems online.`;
+  const hello = `${part}${user?.name ? `, ${user.name}` : ""}.`;
+  return demo ? `${hello} Neural core online, in demo mode.` : `${hello} All systems online.`;
 }
 
 export default function BrainApp() {
@@ -475,7 +480,7 @@ export default function BrainApp() {
     const fresh = (await loadStatus()) ?? status;
     const a = await loadAttention(true);
     const brief = a && a.items.length ? (lang.startsWith("ar") ? a.briefing.ar : a.briefing.en) : "";
-    const g = `${greeting(lang, fresh?.mode !== "live")}${brief ? ` ${brief}` : ""}`;
+    const g = `${greeting(lang, fresh?.mode !== "live", fresh?.user)}${brief ? ` ${brief}` : ""}`;
     setTurns((ts) => (ts.length ? ts : [{ id: uid(), role: "assistant", text: g, thought: "", tools: [], actions: [] }]));
     v.feed(g);
     v.flush(false); // after the greeting, wait for "Jarvis" — don't treat room noise as a question

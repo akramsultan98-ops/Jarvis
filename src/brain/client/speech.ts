@@ -136,3 +136,30 @@ export function rankVoices<T extends VoiceLike>(voices: T[], lang: "en" | "ar"):
 
 export const isNaturalVoice = (name: string) => /natural|neural|online/i.test(name);
 export const isMaleVoice = (name: string) => MALE.test(name) && !FEMALE.test(name);
+
+const FRANCO_WORDS = new Set(
+  "ana enta enty inta inty ezay ezayak ezayek eh eih leh keda kda msh mesh mish 3ayz 3ayez 3awz 3awez delwa2ty dlw2ty bta3 bta3ty bta3y 3shan 3ashan ma3a ma3aya feh fih momkn mumkin tamam aho ahu bs bas kman kaman 7aga 2oly 2olly 2ool ya3ny ya3ni lesa lessa 5alas khalas yalla emta fen feen meen min 3and 3ndy 3andi ba2a howa heya e7na ento"
+    .split(" "),
+);
+
+/**
+ * The language of a message: Arabic script, Egyptian Arabic written in Latin letters ("Franco": ezayak, 3ayz,
+ * delwa2ty) or English. JARVIS answers Arabic and Franco in Egyptian Arabic (Arabic script, so the voice can
+ * read it) and English in English.
+ */
+export function detectLanguage(text: string): "ar" | "franco" | "en" {
+  if (isArabic(text)) return "ar";
+  const words = text.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+  const digitWords = words.filter((w) => /[a-z]/.test(w) && /[2356789]/.test(w)).length;
+  const known = new Set(words.filter((w) => FRANCO_WORDS.has(w))).size;
+  return digitWords >= 1 || known >= 2 ? "franco" : "en";
+}
+
+/** One line for the model: which language to answer in, decided by code rather than left to the model. */
+export function languageInstruction(text: string): string {
+  const lang = detectLanguage(text);
+  if (lang === "en") return "The user's latest message is in English. Reply in English.";
+  return lang === "ar"
+    ? "The user's latest message is in Arabic. Reply in Egyptian Arabic (Arabic script), naturally and briefly."
+    : "The user's latest message is Egyptian Arabic written in Latin letters (Franco). Reply in Egyptian Arabic using Arabic script — not in English and not in Franco.";
+}

@@ -46,5 +46,6 @@ export interface BrainStatus {
   connectors: ConnectorInfo[];
   memory: { facts: number; corrections: number; tasks: number; feedback: number };
   storage: "persistent" | "ephemeral";
+  user: { name: string | null; nameAr: string | null };
   protected: boolean;
 }
