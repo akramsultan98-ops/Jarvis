@@ -355,8 +355,9 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
         const r = await n.workflows();
         return { content: json({ workflows: r }), summary: `${r.length} workflows` };
       }
-      const r = await n.failures(Number(input.hours ?? 24));
-      return { content: json({ failures: r }), summary: `${r.length} failing` };
+      const local = (iso: string) => new Date(iso).toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "medium", timeStyle: "short" });
+      const r = (await n.failures(Number(input.hours ?? 24))).map((f) => ({ ...f, lastAtLocal: `${local(f.lastAt)} (${cfg.timezone})` }));
+      return { content: json({ note: "Only workflows still failing are listed (a later successful run means it recovered). Quote lastAtLocal, not lastAt.", failures: r }), summary: `${r.length} failing` };
     }
     case "needs_attention": {
       const { gatherAttention } = await import("./attention.ts");

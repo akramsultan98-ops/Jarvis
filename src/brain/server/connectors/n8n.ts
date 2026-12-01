@@ -40,7 +40,10 @@ export class N8n {
     return r.data.map((w) => ({ id: w.id, name: w.name, active: w.active, updated: w.updatedAt, tags: (w.tags ?? []).map((t) => t.name), url: `${this.base}/workflow/${w.id}` }));
   }
 
-  /** Failed executions in the last `hours`, grouped per workflow (newest first). */
+  /**
+   * Failed executions in the last `hours`, grouped per workflow (newest first). A workflow whose latest
+   * run succeeded after its last failure has recovered and is left out — old failures are not news.
+   */
   async failures(hours = 24, now = Date.now()): Promise<N8nFailure[]> {
     const [ex, wf] = await Promise.all([
       this.get<{ data: Array<{ id: string; workflowId: string; startedAt: string; status?: string }> }>("/executions?status=error&limit=100"),
@@ -59,6 +62,13 @@ export class N8n {
       }
       groups.set(e.workflowId, g);
     }
-    return [...groups.values()].sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+    const open = await Promise.all(
+      [...groups.values()].map(async (g) => {
+        const ok = await this.get<{ data: Array<{ startedAt: string }> }>(`/executions?workflowId=${encodeURIComponent(g.workflowId)}&status=success&limit=1`).catch(() => ({ data: [] }));
+        const lastOk = ok.data[0]?.startedAt;
+        return lastOk && lastOk > g.lastAt ? null : g;
+      }),
+    );
+    return open.filter((g): g is N8nFailure => g !== null).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
   }
 }

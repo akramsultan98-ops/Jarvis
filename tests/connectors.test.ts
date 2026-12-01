@@ -154,6 +154,7 @@ test("n8n: failures in the last 24h grouped per workflow, with names and links",
       { id: "10", workflowId: "w1", startedAt: "2026-12-01T07:00:00Z" },
       { id: "9", workflowId: "w2", startedAt: "2026-11-28T07:00:00Z" },
     ] }],
+    [/\/executions\?workflowId=w1&status=success/, { data: [{ startedAt: "2026-12-01T08:00:00Z" }] }],
     [/\/workflows/, { data: [{ id: "w1", name: "Procurement Monitor", active: true, updatedAt: "2026-11-01T00:00:00Z" }] }],
   ]);
   const r = await new N8n("https://n8n.example/", "key", { fetchFn: f.fn }).failures(24, NOW);
@@ -192,4 +193,14 @@ test("Outlook: a calendar without permission never hides mail, and the reason is
   assert.equal(r.items.length, 1, "mail still arrives");
   assert.match(r.problems[0], /calendar access denied.*Calendars\.Read/);
   await assert.rejects(ol.calendar(), /Calendars\.Read/);
+});
+
+test("n8n: a workflow that ran successfully after its last failure has recovered and is not reported", async () => {
+  const { N8n } = await import("../src/brain/server/connectors/n8n.ts");
+  const f = fakeFetch([
+    [/\/executions\?status=error/, { data: [{ id: "2151", workflowId: "b", startedAt: "2026-12-01T09:57:00Z" }] }],
+    [/\/executions\?workflowId=b&status=success/, { data: [{ startedAt: "2026-12-01T09:59:00Z" }] }],
+    [/\/workflows/, { data: [{ id: "b", name: "JARVIS · Outlook bridge", active: true, updatedAt: "2026-12-01T00:00:00Z" }] }],
+  ]);
+  assert.deepEqual(await new N8n("https://n8n.example", "k", { fetchFn: f.fn }).failures(24, NOW), []);
 });

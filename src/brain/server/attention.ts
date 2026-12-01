@@ -148,7 +148,7 @@ export async function gatherAttention(cfg: BrainConfig, memory: MemoryStore, opt
       n.failures(24, now.getTime()).then(
         (list) => {
           for (const f of list)
-            items.push({ id: `n8n-${f.workflowId}`, source: "n8n", title: `Automation failing: ${f.workflow}`, detail: `${f.failures} failed run${f.failures === 1 ? "" : "s"} in 24h`, url: f.url, priority: Math.min(80, 66 + f.failures * 2), ask: `My n8n workflow "${f.workflow}" failed ${f.failures} time(s) today. What should I check first?` });
+            items.push({ id: `n8n-${f.workflowId}`, source: "n8n", title: `Automation failing: ${f.workflow}`, detail: `${f.failures} failed run${f.failures === 1 ? "" : "s"} in 24h · last ${new Date(f.lastAt).toLocaleTimeString("en-GB", { timeZone: cfg.timezone, hour: "2-digit", minute: "2-digit" })}`, url: f.url, priority: Math.min(80, 66 + f.failures * 2), ask: `My n8n workflow "${f.workflow}" failed ${f.failures} time(s) today. What should I check first?` });
           sources.push({ name: "n8n", ok: true });
         },
         (err: Error) => void sources.push({ name: "n8n", ok: false, error: err.message.slice(0, 160) }),
