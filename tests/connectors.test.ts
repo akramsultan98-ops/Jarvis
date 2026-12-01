@@ -233,3 +233,15 @@ test("Cicada meetings: reads the official export format, lists, searches and tur
   const names = toolDefinitions(loadConfig({ JARVIS_MEETINGS_DIR: dir })).map((t) => ("name" in t ? t.name : t.type));
   assert.ok(names.includes("meetings_search") && names.includes("meeting_read"));
 });
+
+test("doctor: reads .env files like Next does and reports every feature without printing secrets", async () => {
+  const { parseEnv, diagnose } = await import("../scripts/doctor.ts");
+  assert.deepEqual(parseEnv('﻿# comment\nOPENROUTER_API_KEY=sk-or-v1-abc\r\nJARVIS_USER_NAME_AR="أكرم"\nEMPTY=\n bad line\n'), { OPENROUTER_API_KEY: "sk-or-v1-abc", JARVIS_USER_NAME_AR: "أكرم", EMPTY: "" });
+  const results = await diagnose(loadConfig({ JARVIS_DATA_DIR: tmp(), HERMES_BASE_URL: "http://127.0.0.1:9/v1", GITHUB_TOKEN: "ghp_secretvalue" }));
+  const by = Object.fromEntries(results.map((x) => [x.name, x.state]));
+  assert.equal(by.Brain, "fail", "no brain reachable is reported");
+  assert.equal(by.Memory, "ok");
+  assert.equal(by["Outlook"], "off");
+  assert.equal(by["Meetings (Cicada)"], "off");
+  assert.ok(!JSON.stringify(results).includes("ghp_secretvalue"), "no secret in the report");
+});

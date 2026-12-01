@@ -1,5 +1,7 @@
 # J.A.R.V.I.S — Neural Core
 
+> **Setup & handover (Arabic):** [docs/SETUP-AR.md](docs/SETUP-AR.md) · health check of every feature: `npm run doctor`
+
 A personal AI **brain** you talk to and that talks back — not a web page. Open it and you get a living neural core: a particle sphere that breathes with your voice, a brain-shaped synapse graph that fires while it thinks, data streaming up from a silicon die, and an orbit of your connected systems that light up as JARVIS reaches into them.
 
 ```
