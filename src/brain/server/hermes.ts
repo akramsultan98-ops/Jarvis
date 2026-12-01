@@ -30,10 +30,29 @@ type OAMessage =
   | { role: "tool"; tool_call_id: string; content: string };
 
 /** Anthropic-style custom tools → OpenAI `tools` (server tools such as web_search are dropped). */
+/**
+ * JSON Schema the strictest providers accept (Google's Gemma/Gemini reject `additionalProperties` and objects
+ * with no properties): those keys are removed, and a tool without inputs is sent without `parameters`.
+ */
+export function portableSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(portableSchema);
+  if (!schema || typeof schema !== "object") return schema;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
+    if (k === "additionalProperties" || k === "$schema") continue;
+    out[k] = portableSchema(v);
+  }
+  return out;
+}
+
 export function toOpenAITools(cfg: BrainConfig) {
   return toolDefinitions(cfg)
     .filter((t): t is Extract<typeof t, { input_schema: unknown }> => "input_schema" in t)
-    .map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description ?? "", parameters: t.input_schema } }));
+    .map((t) => {
+      const schema = t.input_schema as { properties?: Record<string, unknown> };
+      const hasInputs = Boolean(schema.properties && Object.keys(schema.properties).length);
+      return { type: "function" as const, function: { name: t.name, description: t.description ?? "", ...(hasInputs ? { parameters: portableSchema(schema) as Record<string, unknown> } : {}) } };
+    });
 }
 
 /**
@@ -263,7 +282,7 @@ function post(baseUrl: string, apiKey: string | null, body: unknown, signal?: Ab
 }
 
 /** Statuses that mean "this model can't serve right now" — the next model in the chain is tried. */
-const NEXT_MODEL = new Set([402, 404, 408, 409, 429, 500, 502, 503, 504]);
+const NEXT_MODEL = new Set([400, 402, 404, 408, 409, 422, 429, 500, 502, 503, 504]);
 const short = (m: string) => m.split("/").pop()!;
 
 /**
@@ -279,6 +298,8 @@ export async function postChain(baseUrl: string, apiKey: string | null, models: 
     try {
       const res = await post(baseUrl, apiKey, { ...body, model }, signal);
       if (res.ok || last || !NEXT_MODEL.has(res.status)) return { res, model, skipped };
+      // A provider rejecting the request format (400) is tried on the next FREE model only — never escalated to paid.
+      if ((res.status === 400 || res.status === 422) && isFreeModel(model) && !isFreeModel(models[i + 1])) return { res, model, skipped };
       skipped.push(`${short(model)} ${res.status === 429 ? "busy/limit reached" : res.status}`);
       await res.body?.cancel().catch(() => undefined);
     } catch (err) {
@@ -429,12 +450,15 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
       // OpenRouter / Ollama return {"error":{"message":"…"}} — show the provider's own reason.
       let detail = raw;
       try {
-        const j = JSON.parse(raw) as { error?: { message?: string } | string };
+        const j = JSON.parse(raw) as { error?: { message?: string; metadata?: { raw?: unknown; provider_name?: string } } | string };
         detail = (typeof j.error === "string" ? j.error : j.error?.message) ?? raw;
+        // OpenRouter hides the provider's own reason in metadata.raw ("Provider returned error" alone says nothing)
+        const meta = typeof j.error === "object" ? j.error?.metadata : undefined;
+        if (meta?.raw) detail += ` — ${meta.provider_name ? `${meta.provider_name}: ` : ""}${String(typeof meta.raw === "string" ? meta.raw : JSON.stringify(meta.raw)).replace(/\s+/g, " ").slice(0, 220)}`;
       } catch {
         /* not JSON */
       }
-      detail = detail.slice(0, 200);
+      detail = detail.slice(0, 320);
       const local = isLocalUrl(cfg.hermes.baseUrl);
       yield {
         type: "error",

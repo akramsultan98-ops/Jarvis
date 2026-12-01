@@ -327,3 +327,42 @@ test("the reasoning core runs only for open-ended or multi-part requests", async
   for (const q of ["hello", "thanks", "what time is it?", "add a task: call the venue", "what do you know about me?", "افتكر إني بشرب شاي"]) assert.equal(needsPlan(q), false, q);
   for (const q of ["plan my week", "compare these two venues", "why did the budget go up?", "how should I prepare for the client meeting?", "رتب لي يومي", "what's due today? and what's overdue?"]) assert.equal(needsPlan(q), true, q);
 });
+
+test("provider format errors: schemas are made portable, and a 400 moves to the next free model but never to paid", async () => {
+  const { portableSchema, toOpenAITools } = await import("../src/brain/server/hermes.ts");
+  assert.deepEqual(portableSchema({ type: "object", properties: { q: { type: "object", additionalProperties: { type: "string" } } } }), { type: "object", properties: { q: { type: "object" } } });
+  const tools = toOpenAITools(loadConfig({}));
+  const status = tools.find((t) => t.function.name === "system_status")!;
+  assert.equal("parameters" in status.function, false, "a tool without inputs has no parameters object");
+  assert.ok("parameters" in tools.find((t) => t.function.name === "memory_save")!.function);
+
+  const seen: string[] = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const model = (JSON.parse(raw) as { model: string }).model;
+      seen.push(model);
+      if (model.startsWith("picky")) {
+        res.writeHead(400, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "Provider returned error", code: 400, metadata: { provider_name: "Google", raw: "Unknown name additionalProperties" } } }));
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(chunk({ content: `answer from ${model}` }, "stop") + "data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  try {
+    const ok = await postChain(base, null, ["picky:free", "good:free", "paid"], { stream: true });
+    assert.equal(ok.model, "good:free");
+    seen.length = 0;
+    const stop = await postChain(base, null, ["picky:free", "paid"], { stream: true });
+    assert.equal(stop.res.status, 400);
+    assert.deepEqual(seen, ["picky:free"], "a format error is never retried on a paid model");
+    const ev = await collect(thinkHermes([{ role: "user", content: "hello there friend" }], loadConfig({ JARVIS_DATA_DIR: tmp(), HERMES_BASE_URL: base, HERMES_MODEL: "picky:free", HERMES_THINK: "off" })));
+    assert.match((ev.at(-1) as { message: string }).message, /Google: Unknown name additionalProperties/, "the provider's real reason is shown");
+  } finally {
+    server.close();
+  }
+});
