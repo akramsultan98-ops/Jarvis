@@ -1335,8 +1335,8 @@
 }
 
 .jv-arcs .a2 {
-  stroke: rgba(56, 232, 255, 0.16);
-  stroke-width: 0.6;
+  stroke: rgba(255, 63, 216, 0.32);
+  stroke-width: 0.9;
   stroke-dasharray: 2 8;
   animation: jv-spin 120s linear infinite reverse;
 }
@@ -1371,7 +1371,7 @@
 }
 
 .jv-listening .jv-arcs .a2 {
-  stroke: rgba(56, 232, 255, 0.4);
+  stroke: rgba(255, 63, 216, 0.45);
   animation-duration: 60s;
 }
 
