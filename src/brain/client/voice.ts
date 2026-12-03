@@ -5,7 +5,7 @@ import { extractCommand, isArabic, pickBestVoice, takeSpeakable } from "./speech
 /**
  * Two-way voice for JARVIS in the browser:
  *  - ears: Web Speech recognition (continuous, interim captions) + a microphone analyser for the orb;
- *  - mouth: speech synthesis fed sentence-by-sentence while the answer is still streaming;
+ *  - mouth: speech synthesis fed clause-by-clause and sentence-by-sentence while the answer is still streaming;
  *  - barge-in: say "Jarvis…" (or press Esc / click the core) while it speaks and it stops to listen.
  * No audio is recorded or uploaded by this code; recognition is the browser's own service.
  */
@@ -47,7 +47,6 @@ export class VoiceIO {
   private wantListening = false;
   private followUntil = 0;
   private speakBuf = "";
-  private queue: string[] = [];
   private followAfterSpeech = true;
   private speaking = false;
   private speakLevel = 0;
@@ -60,8 +59,6 @@ export class VoiceIO {
   chosen: { en: string | null; ar: string | null } = { en: null, ar: null };
   /** Speaking speed multiplier (0.8–1.3). */
   rate = 1.05;
-  /** Chrome drops utterances that are garbage-collected mid-speech (their onend never fires) — keep a reference. */
-  private current: SpeechSynthesisUtterance | null = null;
   private keepAlive = 0;
 
   private ev: VoiceEvents;
@@ -192,31 +189,50 @@ export class VoiceIO {
   }
 
   // ── mouth ────────────────────────────────────────────────────────────────
+  //
+  // Smoothness: every piece is handed to the browser's own speech queue the moment it is ready, so the next
+  // sentence follows the previous one with no round trip through JavaScript (waiting for `onend` before
+  // calling speak() left an audible gap after every sentence). The first piece of an answer is its first
+  // natural clause, so the voice starts early. No periodic pause()/resume() (it stuttered); a quiet watchdog
+  // only rescues a queue the browser has silently dropped.
 
-  /** Feed streamed answer text; complete sentences are spoken immediately. */
+  /** Feed streamed answer text; speakable pieces are queued immediately. */
   feed(delta: string) {
     if (this.muted) return;
+    this.answering = true;
     this.speakBuf += delta;
-    const { chunks, rest } = takeSpeakable(this.speakBuf);
+    const { chunks, rest } = takeSpeakable(this.speakBuf, false, { first: !this.answerSpoke });
     this.speakBuf = rest;
     chunks.forEach((c) => this.enqueue(c));
+  }
+
+  /** Speak a short standalone phrase now (an acknowledgement while tools run) without touching the answer buffer. */
+  say(text: string) {
+    if (this.muted || !text.trim()) return;
+    this.answering = true;
+    takeSpeakable(text, true).chunks.forEach((c) => this.enqueue(c, false));
   }
 
   /** End of the answer: speak what is left. `followUp` = listen without the wake word afterwards (not after greetings). */
   flush(followUp = true) {
     this.followAfterSpeech = followUp;
+    this.answering = false;
+    this.answerSpoke = false;
     if (this.muted) return void (this.speakBuf = "");
     const { chunks } = takeSpeakable(this.speakBuf, true);
     this.speakBuf = "";
     chunks.forEach((c) => this.enqueue(c));
-    if (!this.queue.length && !this.speaking && followUp) this.openFollowUp();
+    this.answerSpoke = false;
+    if (!this.live.length) this.finished();
   }
 
   cancelSpeech() {
-    this.queue = [];
+    this.live = [];
     this.speakBuf = "";
+    this.answering = false;
+    this.answerSpoke = false;
+    window.clearTimeout(this.idleTimer);
     if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
-    this.current = null;
     window.clearInterval(this.keepAlive);
     if (this.speaking) {
       this.speaking = false;
@@ -228,24 +244,19 @@ export class VoiceIO {
     return this.speaking;
   }
 
-  private enqueue(text: string) {
-    if (!("speechSynthesis" in window)) return;
-    this.queue.push(text);
-    if (!this.speaking) this.next();
-  }
+  /** Utterances handed to the browser and not finished yet (references also stop Chrome dropping them). */
+  private live: SpeechSynthesisUtterance[] = [];
+  /** An answer is streaming (between the first feed and flush). */
+  private answering = false;
+  /** Something of the current answer has been queued (later pieces wait for whole sentences). */
+  private answerSpoke = false;
+  private idleTimer = 0;
+  private stalled = 0;
 
-  private next() {
-    const text = this.queue.shift();
-    if (!text) {
-      this.current = null;
-      window.clearInterval(this.keepAlive);
-      this.speaking = false;
-      this.ev.onSpeaking(false);
-      if (this.followAfterSpeech) this.openFollowUp();
-      return;
-    }
+  private enqueue(text: string, partOfAnswer = true) {
+    if (!("speechSynthesis" in window)) return;
     if (!this.voices.en && !this.voices.ar) this.voices = this.pickVoices();
-    // Each sentence gets the voice of its own language: English read by an Arabic voice sounds broken.
+    // Each piece gets the voice of its own language: English read by an Arabic voice sounds broken.
     const ar = isArabic(text);
     const voice = ar ? this.voices.ar : this.voices.en;
     const u = new SpeechSynthesisUtterance(text);
@@ -255,22 +266,51 @@ export class VoiceIO {
     u.rate = Math.min(1.3, Math.max(0.8, this.rate * (neural ? 1 : ar ? 0.95 : 1)));
     u.pitch = neural ? 1 : 0.9;
     u.onboundary = () => (this.speakLevel = 1);
-    u.onend = () => this.current === u && this.speaking && this.next();
-    u.onerror = () => this.current === u && this.speaking && this.next();
-    this.current = u;
+    u.onend = () => this.utteranceDone(u);
+    u.onerror = () => this.utteranceDone(u);
+    this.live.push(u);
+    if (partOfAnswer) this.answerSpoke = true;
+    window.clearTimeout(this.idleTimer);
     if (!this.speaking) {
       this.speaking = true;
       this.ev.onSpeaking(true);
-      // Chrome stops long speech after ~15 s unless it is nudged; pause/resume is inaudible.
+      this.stalled = 0;
       window.clearInterval(this.keepAlive);
-      this.keepAlive = window.setInterval(() => {
-        if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
-          window.speechSynthesis.pause();
-          window.speechSynthesis.resume();
-        }
-      }, 10_000);
+      this.keepAlive = window.setInterval(() => this.watchdog(), 1500);
     }
     window.speechSynthesis.speak(u);
+  }
+
+  private utteranceDone(u: SpeechSynthesisUtterance) {
+    const i = this.live.indexOf(u);
+    if (i < 0) return; // cancelled
+    this.live.splice(i, 1);
+    if (this.live.length) return;
+    // The answer may still be streaming: stay "speaking" through a short pause instead of flickering.
+    if (this.answering) this.idleTimer = window.setTimeout(() => !this.live.length && this.finished(), 1200);
+    else this.finished();
+  }
+
+  private finished() {
+    window.clearTimeout(this.idleTimer);
+    window.clearInterval(this.keepAlive);
+    if (this.speaking) {
+      this.speaking = false;
+      this.ev.onSpeaking(false);
+    }
+    if (!this.answering && this.followAfterSpeech) this.openFollowUp();
+  }
+
+  /** The browser occasionally drops its queue without firing onend; notice it and carry on. */
+  private watchdog() {
+    const s = window.speechSynthesis;
+    if (!this.live.length) return;
+    if (s.paused) s.resume();
+    if (s.speaking || s.pending) return void (this.stalled = 0);
+    if (++this.stalled >= 2) {
+      this.live = [];
+      this.finished();
+    }
   }
 
   /** Use a specific voice (by name) for a language, or null for automatic. */

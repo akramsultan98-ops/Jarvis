@@ -14,7 +14,7 @@ A personal AI **brain** you talk to and that talks back — not a web page. Open
            │  ⟷ MCP (mail, calendar, drive, GitHub…)                      │
            └─────────────────────────────────────────────────────────────┘
                  │
- you ◀──voice── mouth (sentence-by-sentence speech while the answer streams)
+ you ◀──voice── mouth (speaks from the first clause, gapless sentence queue, while the answer streams)
 ```
 
 | | |
@@ -41,7 +41,7 @@ Greetings skip the reasoning core (faster); if the reasoning model is missing, t
 OPENROUTER_API_KEY=sk-or-v1-...
 ```
 
-Both cores then run on **free models first** — `nvidia/nemotron-3-ultra-550b-a55b:free`, then `google/gemma-4-31b-it:free` — and only when every free model is busy or rate-limited on **paid Hermes 4 405B** (`nousresearch/hermes-4-405b`, ~$1 / $3 per million tokens), with an on-screen notice whenever credit is used (`HERMES_PAID_FALLBACK=off` to never pay). OpenRouter's free tier allows 50 requests a day, or 1000 a day once $10 of credit has been bought in total; a question takes about 2–3 requests. Free model providers must be allowed in openrouter.ai/settings/privacy. `HERMES_MODEL` / `HERMES_THINK_MODEL` take comma-separated chains if you want other models. If OpenRouter fails or the credit runs out, local Ollama Hermes answers instead (when installed). The boot log shows each core, where it runs, the remaining credit (for keys with a limit) and the offline backup. Set a spending limit on the key in the OpenRouter dashboard. With OpenRouter, your questions and the memory briefing are sent to OpenRouter and the model host.
+Both cores then run on **free models first** — `nvidia/nemotron-3-ultra-550b-a55b:free`, then `google/gemma-4-31b-it:free` — and only when every free model is busy or rate-limited on **paid Hermes 4 405B** (`nousresearch/hermes-4-405b`, ~$1 / $3 per million tokens), with an on-screen notice whenever credit is used (`HERMES_PAID_FALLBACK=off` to never pay). OpenRouter's free tier allows 50 requests a day, or 1000 a day once $10 of credit has been bought in total; a chat or simple question takes 1–2 requests, a planning question about 3. A model that answers 429 rests for a minute, a free model that has not produced its first word after 7 s hands over to the next free one (never to paid), and the reasoning core only runs for planning/comparing/analysing questions, with a 12 s budget. `npm run latency` measures time to first token, first spoken sentence and total, per model and per path. Free model providers must be allowed in openrouter.ai/settings/privacy. `HERMES_MODEL` / `HERMES_THINK_MODEL` take comma-separated chains if you want other models. If OpenRouter fails or the credit runs out, local Ollama Hermes answers instead (when installed). The boot log shows each core, where it runs, the remaining credit (for keys with a limit) and the offline backup. Set a spending limit on the key in the OpenRouter dashboard. With OpenRouter, your questions and the memory briefing are sent to OpenRouter and the model host.
 
 **Free & offline:** no key — Ollama on this PC:
 

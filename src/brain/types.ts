@@ -12,6 +12,8 @@ export type BrainEvent =
   | { type: "thinking"; text: string }
   | { type: "tool"; id: string; name: string; connector: string; status: "start" | "done" | "error"; summary?: string }
   | { type: "text"; text: string }
+  /** A short spoken acknowledgement while tools run ("تمام، ثانية أشوف…"). Spoken and captioned, not part of the answer. */
+  | { type: "ack"; text: string }
   | { type: "action"; kind: "open"; url: string; label: string }
   | { type: "notice"; text: string }
   | { type: "done"; stopReason: string; model?: string; servedBy?: string; brain?: BrainKind; mode: "live" | "demo" }

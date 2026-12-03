@@ -10,19 +10,39 @@ export function toSpeech(text: string): string {
     .replace(/https?:\/\/\S+/g, "the link on screen")
     .replace(/^\s{0,3}#{1,6}\s+/gm, "")
     .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/^\s*\d{1,2}[.)]\s+/gm, "")
     .replace(/(\*\*|__|\*|_|~~)(.+?)\1/g, "$2")
     .replace(/\|/g, ", ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
+export interface SpeakableOptions {
+  /** Shortest sentence spoken on its own; shorter ones wait to join the next (default 28). */
+  minChars?: number;
+  /**
+   * Nothing of this answer has been spoken yet: start at the first natural pause — a short sentence or a clause
+   * ending in a comma ("تمام يا أكرم،", "Right, here's the thing,") — so the voice starts as early as possible.
+   */
+  first?: boolean;
+  /** A run-on sentence longer than this is split at its last clause boundary, so speech never stalls (default 160). */
+  maxChars?: number;
+}
+
+const FIRST_MIN = 12;
+const CLAUSE = /[,،;؛:—–](?=\s)/g;
+
 /**
- * Takes complete sentences off the front of a streaming buffer so speech can start before the answer is
- * finished. Short fragments wait for more text (avoids choppy prosody); `final` flushes everything.
+ * Takes speakable pieces off the front of a streaming buffer so speech can start before the answer is finished:
+ * whole sentences, the first clause of an answer, or a clause of a very long sentence. Short fragments wait for
+ * more text (avoids choppy prosody); `final` flushes everything.
  */
-export function takeSpeakable(buffer: string, final = false, minChars = 28): { chunks: string[]; rest: string } {
+export function takeSpeakable(buffer: string, final = false, options: number | SpeakableOptions = {}): { chunks: string[]; rest: string } {
+  const o: SpeakableOptions = typeof options === "number" ? { minChars: options } : options;
+  const first = Boolean(o.first);
+  const minChars = first ? FIRST_MIN : (o.minChars ?? 28);
+  const maxChars = o.maxChars ?? 160;
   const chunks: string[] = [];
-  let rest = buffer;
   const boundary = /[.!?؟…]+["')\]]?(?=\s)|\n+/g;
   let start = 0;
   let m: RegExpExecArray | null;
@@ -31,12 +51,29 @@ export function takeSpeakable(buffer: string, final = false, minChars = 28): { c
     const end = m.index + m[0].length;
     pending += buffer.slice(start, end);
     start = end;
-    if (pending.trim().length >= minChars) {
+    if (pending.trim().length >= (chunks.length ? (o.minChars ?? 28) : minChars)) {
       chunks.push(pending.trim());
       pending = "";
     }
   }
-  rest = pending + buffer.slice(start);
+  let rest = pending + buffer.slice(start);
+  if (!final) {
+    // no sentence end yet: the first clause of an answer, or a clause of a run-on sentence
+    const need = first && !chunks.length ? FIRST_MIN : rest.trim().length > maxChars ? 40 : 0;
+    if (need) {
+      let cut = -1;
+      CLAUSE.lastIndex = 0;
+      while ((m = CLAUSE.exec(rest))) {
+        if (rest.slice(0, m.index + 1).trim().length < need) continue;
+        cut = m.index + 1;
+        if (first && !chunks.length) break; // earliest pause for the first words; latest pause for a long sentence
+      }
+      if (cut > 0) {
+        chunks.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut);
+      }
+    }
+  }
   if (final && rest.trim()) {
     chunks.push(rest.trim());
     rest = "";
@@ -158,8 +195,9 @@ export function detectLanguage(text: string): "ar" | "franco" | "en" {
 /** One line for the model: which language to answer in, decided by code rather than left to the model. */
 export function languageInstruction(text: string): string {
   const lang = detectLanguage(text);
-  if (lang === "en") return "The user's latest message is in English. Reply in English.";
+  if (lang === "en") return "The user's latest message is in English. Reply in English — relaxed and conversational, with contractions.";
+  const how = "Egyptian colloquial Arabic the way people in Cairo talk (عامية مصرية: دلوقتي، عايز، مفيش، إزاي) — not فصحى and not English translated word for word";
   return lang === "ar"
-    ? "The user's latest message is in Arabic. Reply in Egyptian Arabic (Arabic script), naturally and briefly."
-    : "The user's latest message is Egyptian Arabic written in Latin letters (Franco). Reply in Egyptian Arabic using Arabic script — not in English and not in Franco.";
+    ? `The user's latest message is in Arabic. Reply in ${how}, in Arabic script, naturally and briefly.`
+    : `The user's latest message is Egyptian Arabic written in Latin letters (Franco). Reply in Egyptian Arabic using Arabic script — ${how}. Not in English and not in Franco.`;
 }

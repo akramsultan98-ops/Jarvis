@@ -223,7 +223,7 @@ test("dual core: greetings skip planning; a missing reasoning model never blocks
 test("OpenRouter: one key → free models first, paid Hermes 4 405B last, local Ollama as fallback", () => {
   const c = loadConfig({ OPENROUTER_API_KEY: "or-key" }).hermes;
   assert.equal(c.baseUrl, "https://openrouter.ai/api/v1");
-  assert.deepEqual(c.models, ["google/gemma-4-31b-it:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nousresearch/hermes-4-405b"], "quick model executes");
+  assert.deepEqual(c.models, ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free", "nousresearch/hermes-4-405b"], "the model that answered fastest in measurements executes");
   assert.deepEqual(c.thinkModels, ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free", "nousresearch/hermes-4-405b"], "big reasoning model thinks");
   assert.ok(loadConfig({ OPENROUTER_API_KEY: "k", HERMES_PAID_FALLBACK: "off" }).hermes.models.every((m) => m.endsWith(":free")), "never pay when paid fallback is off");
   assert.deepEqual(loadConfig({ OPENROUTER_API_KEY: "k", HERMES_MODEL: "a/x:free, b/y" }).hermes.models, ["a/x:free", "b/y"]);

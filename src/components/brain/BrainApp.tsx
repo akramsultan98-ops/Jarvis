@@ -6,6 +6,7 @@ import type { BrainEvent, BrainKind, BrainStatus, ChatTurn, ConnectorInfo, CoreS
 import { createSSEParser } from "@/brain/client/sse";
 import { VoiceIO, speechSupported, type VoiceLang } from "@/brain/client/voice";
 import { isMaleVoice, isNaturalVoice, pickBestVoice, rankVoices } from "@/brain/client/speech";
+import { nextReveal } from "@/brain/client/reveal";
 import type { LabelPos, NeuralCore } from "@/brain/client/orb";
 import BinaryRain from "./BinaryRain";
 
@@ -29,6 +30,8 @@ interface Turn {
   servedBy?: string;
   brain?: BrainKind;
   notice?: string;
+  /** What JARVIS said while tools ran ("ثانية أبص على المهام…") — spoken and captioned, not part of the answer. */
+  ack?: string;
   rating?: "up" | "down";
   learned?: boolean;
 }
@@ -72,16 +75,44 @@ const store = {
 /** "MonomythDevelopment/hermes-4.3-36b-tools:latest" → "hermes-4.3-36b-tools" */
 const shortName = (m: string) => m.split("/").pop()!.replace(/:latest$/, "");
 
-export function greeting(lang: VoiceLang, demo: boolean, user?: { name: string | null; nameAr: string | null } | null) {
+export function greeting(lang: VoiceLang, demo: boolean, user?: { name: string | null; nameAr: string | null } | null, rand: () => number = Math.random) {
   const h = Number(new Date().toLocaleString("en-GB", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }));
+  const pick = (xs: string[]) => xs[Math.min(xs.length - 1, Math.floor(rand() * xs.length))];
   if (lang.startsWith("ar")) {
     const name = user?.nameAr ?? user?.name;
     const hello = `${h < 12 ? "صباح الخير" : "مساء الخير"}${name ? ` يا ${name}` : ""}.`;
-    return demo ? `${hello} النواة شغالة في وضع التجربة.` : `${hello} كل الأنظمة شغالة. أقدر أساعدك في إيه؟`;
+    return demo ? `${hello} شغال في وضع التجربة دلوقتي.` : `${hello} ${pick(["كله تمام وجاهز. قولي محتاج إيه؟", "أنا معاك. نبدأ بإيه؟", "كله شغال. إيه الأخبار؟"])}`;
   }
   const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   const hello = `${part}${user?.name ? `, ${user.name}` : ""}.`;
-  return demo ? `${hello} Neural core online, in demo mode.` : `${hello} All systems online.`;
+  return demo ? `${hello} I'm running in demo mode for now.` : `${hello} ${pick(["Everything's up and running. What can I do for you?", "I'm all yours. Where do we start?", "All systems are up. What's on your mind?"])}`;
+}
+
+/** Streams assistant text at a steady reading pace instead of in bursts (see reveal.ts). */
+function SmoothText({ text, live, onGrow }: { text: string; live: boolean; onGrow?: () => void }) {
+  const [shown, setShown] = useState(() => (live ? 0 : text.length));
+  const state = useRef({ shown, text, live });
+  state.current.text = text;
+  state.current.live = live;
+  useEffect(() => {
+    if (state.current.shown >= text.length) return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const s = state.current;
+      const next = nextReveal(s.text, s.shown, now - last, !s.live);
+      last = now;
+      if (next !== s.shown) {
+        s.shown = next;
+        setShown(next);
+        onGrow?.();
+      }
+      if (s.shown < s.text.length) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [text, live, onGrow]);
+  return <>{text.slice(0, shown)}</>;
 }
 
 export default function BrainApp() {
@@ -334,7 +365,12 @@ export default function BrainApp() {
 
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
-  }, [turns]);
+  }, [turns.length]);
+  /** Keeps the newest line in view while text streams in — only when the reader is already at the bottom. */
+  const followLog = useCallback(() => {
+    const el = logRef.current;
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 140) el.scrollTop = el.scrollHeight;
+  }, []);
 
   // ── the conversation ─────────────────────────────────────────────────────
   const patchTurn = (id: string, fn: (t: Turn) => Turn) => setTurns((ts) => ts.map((t) => (t.id === id ? fn(t) : t)));
@@ -379,6 +415,10 @@ export default function BrainApp() {
             voiceRef.current?.feed(e.text);
             patchTurn(reply.id, (t) => ({ ...t, text: t.text + e.text }));
             break;
+          case "ack":
+            voiceRef.current?.say(e.text);
+            patchTurn(reply.id, (t) => ({ ...t, ack: e.text }));
+            break;
           case "action":
             markStage("gate");
             patchTurn(reply.id, (t) => ({ ...t, actions: [...t.actions, { url: e.url, label: e.label }] }));
@@ -414,7 +454,10 @@ export default function BrainApp() {
         }
         voiceRef.current?.flush();
       } catch (err) {
-        if ((err as Error).name !== "AbortError") onEvent({ type: "error", message: (err as Error).message || "Connection to the core failed." });
+        if ((err as Error).name !== "AbortError") {
+          onEvent({ type: "error", message: (err as Error).message || "Connection to the core failed." });
+          if (abortRef.current === ac) voiceRef.current?.flush();
+        }
       } finally {
         if (abortRef.current === ac) {
           abortRef.current = null;
@@ -552,7 +595,7 @@ export default function BrainApp() {
 
   const activeBrain: BrainKind = !status ? "demo" : brain === "claude" && status.brains.claude.available ? "claude" : brain === "hermes" && status.brains.hermes.reachable ? "hermes" : status.defaultBrain;
   const lastAssistant = [...turns].reverse().find((t) => t.role === "assistant");
-  const caption = interim || (busy && lastAssistant?.pending ? lastAssistant.text.split(/(?<=[.!?؟])\s/).slice(-1)[0] : "");
+  const caption = interim || (busy && lastAssistant?.pending ? (lastAssistant.text ? lastAssistant.text.split(/(?<=[.!?؟])\s/).slice(-1)[0] : (lastAssistant.ack ?? "")) : "");
   const online = status?.connectors.filter((c) => c.status === "online").length ?? 0;
   const rtl = lang.startsWith("ar");
 
@@ -717,7 +760,7 @@ export default function BrainApp() {
                   ))}
                 </div>
               )}
-              <p dir="auto">{t.text || (t.pending ? "…" : "")}</p>
+              <p dir="auto">{t.text ? t.role === "assistant" ? <SmoothText text={t.text} live={Boolean(t.pending)} onGrow={followLog} /> : t.text : t.pending ? "…" : ""}</p>
               {t.actions.map((a) => (
                 <a key={a.url} className="jv-action" href={a.url} target="_blank" rel="noopener noreferrer">
                   {a.label} ↗

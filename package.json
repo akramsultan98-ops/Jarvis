@@ -15,7 +15,8 @@
     "agent": "node agent/server.mjs",
     "agent:install": "npm --prefix agent install",
     "eval:brain": "node --experimental-strip-types scripts/eval-brain.ts",
-    "doctor": "node --experimental-strip-types scripts/doctor.ts"
+    "doctor": "node --experimental-strip-types scripts/doctor.ts",
+    "latency": "node --experimental-strip-types scripts/latency.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

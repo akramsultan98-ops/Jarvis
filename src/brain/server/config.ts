@@ -41,6 +41,10 @@ export interface HermesConfig {
   localFallback: { baseUrl: string; model: string } | null;
   /** Run the reasoning core before the accuracy core (HERMES_THINK=off to skip it). */
   think: boolean;
+  /** A model that has not streamed its first token after this many ms is abandoned for the next free one. */
+  firstTokenMs: number;
+  /** Longest the reasoning core may plan before the answer starts without (or with a partial) plan. */
+  planBudgetMs: number;
   apiKey: string | null;
 }
 
@@ -141,9 +145,13 @@ export const OLLAMA_URL = "http://127.0.0.1:11434/v1";
 export const OPENROUTER_URL = "https://openrouter.ai/api/v1";
 /** Strong free models with tool calling on OpenRouter (free tier: 50 requests/day, 1000/day once $10 of credit was ever bought). */
 export const OPENROUTER_FREE_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free"];
-/** Role split on OpenRouter: the big reasoning model thinks, the quick model executes and answers. */
+/**
+ * Order by measurement (`npm run latency`, Dec 2026): Gemma 4 31B answered 429 "rate-limited upstream" on every
+ * request, while Nemotron 3 Ultra answered every time — with reasoning off its first words arrive in ~1–1.5 s.
+ * So Nemotron leads both roles; Gemma stays as the free backup. Override with HERMES_MODEL / HERMES_THINK_MODEL.
+ */
 export const OPENROUTER_THINK_CHAIN = ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free"];
-export const OPENROUTER_EXEC_CHAIN = ["google/gemma-4-31b-it:free", "nvidia/nemotron-3-ultra-550b-a55b:free"];
+export const OPENROUTER_EXEC_CHAIN = ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free"];
 /** Paid last resort — only used when every free model is busy or rate-limited (HERMES_PAID_FALLBACK=off to never pay). */
 export const OPENROUTER_PAID_MODEL = "nousresearch/hermes-4-405b";
 export const isFreeModel = (m: string) => m.endsWith(":free");
@@ -192,6 +200,8 @@ function hermesFrom(env: Env): HermesConfig {
     thinkModels,
     thinkApiKey: keyFor(thinkBaseUrl, env.HERMES_THINK_API_KEY ?? (thinkBaseUrl === baseUrl ? env.HERMES_API_KEY : undefined)),
     think: env.HERMES_THINK !== "off" && env.HERMES_THINK !== "0",
+    firstTokenMs: Math.max(200, Number(env.HERMES_FIRST_TOKEN_MS) || 7000),
+    planBudgetMs: Math.max(200, Number(env.HERMES_PLAN_BUDGET_MS) || 12_000),
     localFallback: anyCloud && env.HERMES_LOCAL_FALLBACK !== "off" ? { baseUrl: OLLAMA_URL, model: env.HERMES_LOCAL_MODEL?.trim() || "hermes3" } : null,
   };
 }

@@ -4,6 +4,7 @@ import { MemoryStore, memoryBriefing } from "./memory.ts";
 import { ToolInputError, connectorFor, runTool, toolDefinitions } from "./tools.ts";
 import { corePrompt, toMessages } from "./brain.ts";
 import { languageInstruction } from "../client/speech.ts";
+import { ackFor, styleNote } from "./style.ts";
 
 /**
  * The Hermes brain — Nous Research's open-weight Hermes models through any OpenAI-compatible endpoint.
@@ -138,7 +139,7 @@ export function parseTextToolCall(raw: string, id: string): OAToolCall | null {
 }
 
 /** Parses an OpenAI-style chat-completions SSE stream into deltas. */
-async function* readStream(body: ReadableStream<Uint8Array>): AsyncGenerator<{ content?: string; reasoning?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>; finish?: string }> {
+export async function* readStream(body: ReadableStream<Uint8Array>): AsyncGenerator<{ content?: string; reasoning?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>; finish?: string }> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
@@ -175,11 +176,15 @@ interface Probe {
 }
 const probes = new Map<string, Probe>();
 
-/** Reachability of one endpoint (cached 10 s). OpenRouter: the key check (also reports remaining credit). */
+/**
+ * Reachability of one endpoint. Every question waits for this check, so a good answer is remembered for a minute
+ * (a failing request reports its own reason anyway); a refusal is re-checked after 10 s.
+ * OpenRouter: the key check (also reports remaining credit).
+ */
 async function probe(baseUrl: string, apiKey: string | null): Promise<Probe> {
   const id = `${baseUrl}|${apiKey ?? ""}`;
   const hit = probes.get(id);
-  if (hit && Date.now() - hit.at < 10_000) return hit;
+  if (hit && Date.now() - hit.at < (hit.up ? 60_000 : 10_000)) return hit;
   let p: Probe = { at: Date.now(), up: false, models: [], credits: null };
   try {
     if (isOpenRouter(baseUrl)) {
@@ -243,29 +248,50 @@ This session runs on Hermes (an open model by Nous Research). Web search is not 
 
 const PLANNER = `You are the reasoning core of JARVIS, a personal AI system. You think; you never act and you never talk to the user. A second model, the accuracy core, will execute your plan with tools and write the reply.
 
-Write a short plan, at most 8 lines:
+Write a short plan, at most 5 lines, no preamble:
 Goal: what the user really wants, and the language to reply in.
-Facts needed: each fact and where it must come from (a named tool, the memory briefing, or general knowledge). Facts about the user, their work, people, dates and numbers must come from tools or memory, never from assumption.
-Steps: the tool calls to make, in order, with their key arguments. Write "no tools" if none are needed.
-Checks: what to verify before answering, and what to say if the data is missing or a connector is not set up.
-Answer shape: usually one or two spoken sentences.
+Facts: each fact needed and where it must come from (a named tool or the memory briefing). Facts about the user, their work, people, dates and numbers come from tools or memory, never from assumption.
+Steps: the tool calls to make, in order, with their key arguments ("no tools" if none).
+Checks: what to say if data is missing or a connector is not set up.
+Reply: what to lead with, in one or two warm spoken sentences (no lists).
 
-Do not write the reply itself.`;
+Do not write the reply itself. Be quick: the user is waiting.`;
 
-const TRIVIAL = /^\s*(hi|hello|hey|yo|thanks?|thank you|ok(ay)?|cool|great|good (morning|afternoon|evening|night)|مرحبا|اهلا|أهلا|شكرا|تمام|السلام عليكم)[\s!.,?؟]*$/i;
-
-const COMPLEX =
-  /\b(plan|planning|compare|comparison|why|analy[sz]e|analysis|strategy|should i|how (do|can|should) i|steps|step by step|prepare|budget|estimate|review|summari[sz]e|decide|pros|cons|propose|organi[sz]e|schedule)\b|خطة|خطط|قارن|ليه|ازاي|إزاي|حلل|تحليل|رتب|جهز|ميزانية|لخص|اقترح|نظم/i;
+/** Words that make up greetings, thanks and "how are you" — in English, Franco and Egyptian Arabic. */
+const SMALL_TALK_WORDS = new Set(
+  (
+    "hi hello hey heya hiya yo morning afternoon evening night good thanks thank thx ty you cheers ok okay cool great nice perfect awesome " +
+    "how how's hows are is it its it's going doing doin what's whats up sup there jarvis sir today mate buddy " +
+    "ezayak ezayek izzayak ezay 3amel 3amla eh ahlan sabah masa2 el 5eer kheir nour shokran merci tamam mashy ma4y ya habibi basha " +
+    "مرحبا اهلا أهلا هاي هلا شكرا شكراً متشكر متشكرين تسلم تسلمي تمام ماشي حلو جميل السلام عليكم صباح مساء الخير النور الفل " +
+    "ازيك إزيك ازيكم عامل عاملة ايه إيه اخبارك أخبارك الأخبار الاخبار انت إنت وانت وإنت فين يا جارفيس جارڤيس باشا معلم حبيبي النهارده كده"
+  ).split(" "),
+);
 
 /**
- * The reasoning core only runs when it earns its time: multi-part or open-ended requests. Short questions and
- * plain commands go straight to the accuracy core — one model call instead of two, and half the daily quota.
+ * Greetings, thanks and small talk: no tools, no plan, a livelier temperature, and a short reply.
+ * A short "ok"/"تمام" that answers a question JARVIS just asked is NOT small talk — it may confirm an action.
+ */
+export function isSmallTalk(text: string, lastAssistant = ""): boolean {
+  const t = text.trim();
+  if (!t || t.length > 80 || /[?؟]\s*$/.test(lastAssistant.trim())) return false;
+  const words = t.toLowerCase().split(/[\s,،!.?؟…]+/).filter(Boolean);
+  return words.length > 0 && words.length <= 8 && words.every((w) => SMALL_TALK_WORDS.has(w));
+}
+
+const COMPLEX =
+  /\b(plan|planning|compare|comparison|analy[sz]e|analysis|strategy|step by step|prepare|budget|estimate|decide|pros and cons|propose|organi[sz]e|prioriti[sz]e)\b|خطة|خطط|قارن|حلل|تحليل|رتب|جهز|ميزانية|اقترح|نظم|أولويات|اولويات/i;
+
+/**
+ * The reasoning core only runs when it earns its time: planning, comparing, analysing, or several questions in
+ * one breath. Chat, "why/how" questions and plain tool questions (summaries, "what's on my calendar") go
+ * straight to the accuracy core — one model call instead of two.
  */
 export function needsPlan(text: string): boolean {
   const t = text.trim();
-  if (!t || TRIVIAL.test(t)) return false;
+  if (!t || isSmallTalk(t)) return false;
   if (COMPLEX.test(t)) return true;
-  if (t.length > 140) return true;
+  if (t.length > 220) return true;
   return (t.match(/[?؟]/g) ?? []).length > 1;
 }
 
@@ -287,26 +313,122 @@ const NEXT_MODEL = new Set([400, 402, 404, 408, 409, 422, 429, 500, 502, 503, 50
 const short = (m: string) => m.split("/").pop()!;
 
 /**
+ * Models that just said "busy" (429), "gone" (404), failed (5xx) or never started streaming are rested for a
+ * minute: free models stay rate-limited for a while, and asking again first costs a round trip on every turn
+ * (measured: Gemma answered 429 on every request for hours). When every model is resting, all are tried anyway.
+ */
+const COOLDOWN_MS = 60_000;
+const COOL_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504]);
+const resting = new Map<string, number>();
+export function resetCooldowns() {
+  resting.clear();
+}
+
+/** True once an OpenAI-style SSE text holds a real token (text, reasoning, tool call), the end, or an error. */
+export function hasFirstToken(sse: string): boolean {
+  for (const raw of sse.split("\n")) {
+    const line = raw.trim();
+    if (!line.startsWith("data:")) continue;
+    const data = line.slice(5).trim();
+    if (data === "[DONE]") return true;
+    try {
+      const j = JSON.parse(data) as { error?: unknown; choices?: Array<{ delta?: { content?: string | null; reasoning?: string | null; reasoning_content?: string | null; tool_calls?: unknown[] }; finish_reason?: string | null }> };
+      if (j.error) return true;
+      const c = j.choices?.[0];
+      if (c?.finish_reason || c?.delta?.content || c?.delta?.reasoning || c?.delta?.reasoning_content || c?.delta?.tool_calls?.length) return true;
+    } catch {
+      /* partial line */
+    }
+  }
+  return false;
+}
+
+/** Reads a stream until its first real token, then hands back an equivalent stream (nothing is lost). */
+async function primeStream(body: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const held: Uint8Array[] = [];
+  let seen = "";
+  let ended = false;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      ended = true;
+      break;
+    }
+    held.push(value);
+    seen += decoder.decode(value, { stream: true });
+    if (hasFirstToken(seen)) break;
+  }
+  return new ReadableStream<Uint8Array>({
+    start(c) {
+      for (const h of held) c.enqueue(h);
+      if (ended) c.close();
+    },
+    async pull(c) {
+      const { value, done } = await reader.read();
+      if (done) c.close();
+      else c.enqueue(value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+class FirstTokenTimeout extends Error {}
+
+/**
  * Sends the request to each model of the chain in turn until one accepts it. Free models are often busy or
  * rate-limited; the chain keeps JARVIS answering. A refused key (401/403) or a bad request stops at once.
+ * `firstTokenMs`: a streaming model that has not produced its first token by then is abandoned for the next one
+ * (free models sometimes sit in a queue). Never used to escalate to a paid model, and never on the last model.
  */
-export async function postChain(baseUrl: string, apiKey: string | null, models: string[], body: Record<string, unknown>, signal?: AbortSignal): Promise<{ res: Response; model: string; skipped: string[] }> {
+export async function postChain(
+  baseUrl: string,
+  apiKey: string | null,
+  models: string[],
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+  opts: { firstTokenMs?: number } = {},
+): Promise<{ res: Response; model: string; skipped: string[] }> {
   const skipped: string[] = [];
+  const key = (m: string) => `${baseUrl}|${m}`;
+  const rest = (m: string) => resting.set(key(m), Date.now() + COOLDOWN_MS);
+  const awake = models.filter((m) => (resting.get(key(m)) ?? 0) <= Date.now());
+  const order = awake.length ? awake : models;
+  if (awake.length) for (const m of models) if (!awake.includes(m)) skipped.push(`${short(m)} resting after a recent refusal`);
   let lastErr: unknown = null;
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    const last = i === models.length - 1;
+  for (let i = 0; i < order.length; i++) {
+    const model = order[i];
+    const last = i === order.length - 1;
+    // the first-token guard only hands over to another FREE (or local) model, never to a paid one
+    const wait = body.stream && opts.firstTokenMs && !last && (isFreeModel(order[i + 1]) || !isFreeModel(model)) ? opts.firstTokenMs : 0;
+    const guard = new AbortController();
+    const timer = wait ? setTimeout(() => guard.abort(new FirstTokenTimeout()), wait) : undefined;
+    const sig = wait ? (signal ? AbortSignal.any([signal, guard.signal]) : guard.signal) : signal;
     try {
-      const res = await post(baseUrl, apiKey, { ...body, model }, signal);
+      const res = await post(baseUrl, apiKey, { ...body, model }, sig);
+      if (res.ok && wait && res.body) {
+        const primed = await primeStream(res.body);
+        clearTimeout(timer);
+        resting.delete(key(model));
+        return { res: new Response(primed, { status: res.status, headers: res.headers }), model, skipped };
+      }
+      clearTimeout(timer);
+      if (res.ok) resting.delete(key(model));
       if (res.ok || last || !NEXT_MODEL.has(res.status)) return { res, model, skipped };
       // A provider rejecting the request format (400) is tried on the next FREE model only — never escalated to paid.
-      if ((res.status === 400 || res.status === 422) && isFreeModel(model) && !isFreeModel(models[i + 1])) return { res, model, skipped };
+      if ((res.status === 400 || res.status === 422) && isFreeModel(model) && !isFreeModel(order[i + 1])) return { res, model, skipped };
+      if (COOL_STATUSES.has(res.status)) rest(model);
       skipped.push(`${short(model)} ${res.status === 429 ? "busy/limit reached" : res.status}`);
       await res.body?.cancel().catch(() => undefined);
     } catch (err) {
+      clearTimeout(timer);
       if (signal?.aborted) throw err;
       lastErr = err;
-      skipped.push(`${short(model)} unreachable`);
+      rest(model);
+      skipped.push(guard.signal.aborted ? `${short(model)} no first token in ${Math.round(wait / 1000)}s` : `${short(model)} unreachable`);
       if (last) throw err;
     }
   }
@@ -320,8 +442,13 @@ const where = (url: string) => (isOpenRouter(url) ? "OpenRouter" : isLocalUrl(ur
 async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, tools: ReturnType<typeof toOpenAITools>, signal?: AbortSignal): AsyncGenerator<BrainEvent, string> {
   const toolList = tools.map((t) => `- ${t.function.name}: ${t.function.description.split("\n")[0]}`).join("\n");
   const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
-  const system = `${PLANNER}\n\nTools the accuracy core can use:\n${toolList}\nNot available in this mode: web search, mail, calendar.\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${briefing}`;
+  const system = `${PLANNER}\n\nTools the accuracy core can use:\n${toolList}\nNot available in this mode: web search.\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${briefing}`;
   const turns = convo.filter((m): m is { role: "user" | "assistant"; content: string } => m.role === "user" || m.role === "assistant").slice(-8);
+  // The plan has a time budget: a free reasoning model can think for minutes. When it runs out, whatever was
+  // planned so far is used, or none at all — the answer never waits on the planner.
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), cfg.hermes.planBudgetMs);
+  const planSignal = signal ? AbortSignal.any([signal, budget.signal]) : budget.signal;
   let res: Response;
   let usedModel = cfg.hermes.thinkModel;
   try {
@@ -332,22 +459,25 @@ async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, t
       {
         stream: true,
         temperature: 0.4,
-        max_tokens: 2000,
-        // OpenRouter's unified switch turns on Hermes 4's thinking mode for the reasoning core only.
-        ...(isOpenRouter(cfg.hermes.thinkBaseUrl) ? { reasoning: { enabled: true } } : {}),
+        max_tokens: 700,
+        // Short deliberate thinking only: unlimited reasoning took minutes on free models (measured).
+        ...(isOpenRouter(cfg.hermes.thinkBaseUrl) ? { reasoning: { effort: "low" } } : {}),
         messages: [{ role: "system", content: system }, ...turns.map((m) => ({ role: m.role, content: m.content }))],
       },
-      signal,
+      planSignal,
+      { firstTokenMs: cfg.hermes.firstTokenMs },
     );
     res = r.res;
     usedModel = r.model;
     if (r.skipped.length) yield { type: "thinking", text: `(skipped: ${r.skipped.join(", ")})\n` };
     yield { type: "thinking", text: `[reasoning core · ${short(usedModel)}]\n` };
   } catch {
-    if (!signal?.aborted) yield { type: "thinking", text: "(reasoning core unreachable — answering directly)\n" };
+    clearTimeout(timer);
+    if (!signal?.aborted) yield { type: "thinking", text: budget.signal.aborted ? "(reasoning core too slow — answering directly)\n" : "(reasoning core unreachable — answering directly)\n" };
     return "";
   }
   if (!res.ok || !res.body) {
+    clearTimeout(timer);
     const local = isLocalUrl(cfg.hermes.thinkBaseUrl);
     yield {
       type: "thinking",
@@ -382,10 +512,57 @@ async function* reason(convo: OAMessage[], cfg: BrainConfig, briefing: string, t
     thought += o.thinking;
   } catch {
     if (signal?.aborted) return "";
+    // budget used up: keep what was planned so far
+    if (budget.signal.aborted) yield { type: "thinking", text: "\n(planning time is up — going with what I have)" };
+  } finally {
+    clearTimeout(timer);
   }
   yield { type: "thinking", text: "\n[accuracy core · executing]\n" };
   return (planText.trim() || thought.trim().slice(-1500)).slice(0, 3000);
 }
+
+/** System prompt of the accuracy core for one step. */
+export function execSystem(cfg: BrainConfig, briefing: string, lastUser: string, planBlock = "", lastAssistant = ""): string {
+  const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
+  const style = styleNote(lastUser, lastAssistant);
+  return `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${briefing}${planBlock}\n\n${languageInstruction(lastUser)}${style ? ` ${style}` : ""}`;
+}
+
+/** What kind of step the accuracy core is taking — it sets temperature, length and tools. */
+export type ExecTurn = "chat" | "act" | "reply";
+
+/**
+ * Settings per step, tuned for speech and measured on the free models:
+ *  - chat (greetings, small talk): no tools, livelier wording, short;
+ *  - act (first step of a real request): precise tool choice;
+ *  - reply (after tool results): natural wording of facts that are already on the table.
+ * Spoken replies are short, so the token cap is low (a cap also stops a rambling free model early).
+ */
+export const EXEC_SETTINGS: Record<ExecTurn, { temperature: number; max_tokens: number; tools: boolean }> = {
+  chat: { temperature: 0.8, max_tokens: 350, tools: false },
+  act: { temperature: 0.35, max_tokens: 1500, tools: true },
+  reply: { temperature: 0.6, max_tokens: 1500, tools: true },
+};
+
+/** Request body of the accuracy core (the model is added by postChain). */
+export function execBody(cfg: BrainConfig, system: string, convo: OAMessage[], tools: ReturnType<typeof toOpenAITools>, turn: ExecTurn = "act"): Record<string, unknown> {
+  const s = EXEC_SETTINGS[turn];
+  return {
+    stream: true,
+    temperature: s.temperature,
+    max_tokens: s.max_tokens,
+    // The accuracy core acts and talks; it does not deliberate (the planner does that when needed). Measured on
+    // Nemotron: first words in ~1.2 s with reasoning off vs ~3 s with reasoning "low", same answers.
+    ...(isOpenRouter(cfg.hermes.baseUrl) ? { reasoning: { enabled: false } } : {}),
+    ...(s.tools && tools.length ? { tools } : {}),
+    messages: [{ role: "system", content: system }, ...convo],
+  };
+}
+
+export type { OAMessage };
+
+/** The last acknowledgement spoken (process-wide), so the next one is different. */
+let lastAck: string | null = null;
 
 export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal?: AbortSignal): AsyncGenerator<BrainEvent> {
   const memory = new MemoryStore(cfg.dataDir);
@@ -400,6 +577,8 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
 
   yield { type: "stage", stage: "classify" };
   const lastUser = String(convo[convo.length - 1].content);
+  const lastAssistant = String([...convo].reverse().find((m) => m.role === "assistant")?.content ?? "");
+  const chat = isSmallTalk(lastUser, lastAssistant);
   const plan = cfg.hermes.think && needsPlan(lastUser) ? yield* reason(convo, cfg, memoryBriefing(await memory.read(), 2500), tools, signal) : "";
   if (signal?.aborted) return;
   const planBlock = plan ? `\n\nPlan from your reasoning core (guidance only — it may be wrong; get facts from tools and memory, and never read the plan out to the user):\n${plan}` : "";
@@ -409,25 +588,11 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
   let usedModel = chain[0];
   let paidNoticed = false;
   for (let step = 0; step < MAX_STEPS; step++) {
-    const now = new Date().toLocaleString("en-GB", { timeZone: cfg.timezone, dateStyle: "full", timeStyle: "short" });
-    const system = `${corePrompt(cfg)}${HERMES_NOTE}\n\nCurrent time: ${now} (${cfg.timezone}).\n\nMemory briefing\n${memoryBriefing(await memory.read(), 3500)}${planBlock}\n\n${languageInstruction(lastUser)}`;
+    const system = execSystem(cfg, memoryBriefing(await memory.read(), 3500), lastUser, planBlock, lastAssistant);
+    const turn: ExecTurn = step > 0 ? "reply" : chat ? "chat" : "act";
     let res: Response;
     try {
-      const r = await postChain(
-        cfg.hermes.baseUrl,
-        cfg.hermes.apiKey,
-        chain,
-        {
-          stream: true,
-          temperature: 0.2,
-          max_tokens: 4096,
-          // The accuracy core should act, not deliberate: keep its own reasoning short (the plan already did that).
-          ...(isOpenRouter(cfg.hermes.baseUrl) ? { reasoning: { effort: "low" } } : {}),
-          tools,
-          messages: [{ role: "system", content: system }, ...convo],
-        },
-        signal,
-      );
+      const r = await postChain(cfg.hermes.baseUrl, cfg.hermes.apiKey, chain, execBody(cfg, system, convo, tools, turn), signal, { firstTokenMs: cfg.hermes.firstTokenMs });
       res = r.res;
       usedModel = r.model;
       chain = chain.slice(chain.indexOf(r.model));
@@ -529,6 +694,14 @@ export async function* thinkHermes(history: ChatTurn[], cfg: BrainConfig, signal
     }
 
     convo.push({ role: "assistant", content, tool_calls: toolCalls });
+    // Say something human while the tools and the next model call run — unless the model already did.
+    if (!content.trim()) {
+      const ack = ackFor(toolCalls.map((c) => c.function.name), lastUser, lastAck);
+      if (ack) {
+        lastAck = ack;
+        yield { type: "ack", text: ack };
+      }
+    }
     yield { type: "stage", stage: "route" };
     for (const c of toolCalls) {
       let input: unknown = {};
