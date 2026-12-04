@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { JARVIS_VOICE, escapeXml, speakableText, ssmlRate } from "../src/brain/server/tts.ts";
-import { NeuralMouth } from "../src/brain/client/neuralVoice.ts";
+import { NeuralMouth, trimSilence } from "../src/brain/client/neuralVoice.ts";
 
 test("JARVIS speaks with a British voice in English and an Egyptian voice in Arabic", () => {
   assert.equal(JARVIS_VOICE.en.name, "en-GB-RyanNeural");
@@ -26,6 +26,11 @@ test("the speed setting shifts the voice's own rate and stays in range", () => {
   assert.equal(ssmlRate("+0%", 0.1), "-20%");
 });
 
+function fakeBuffer(channels: number, len: number, rate: number, level = 0) {
+  const data = Array.from({ length: channels }, () => new Float32Array(len).fill(level));
+  return { numberOfChannels: channels, length: len, sampleRate: rate, duration: len / rate, getChannelData: (c: number) => data[c] };
+}
+
 /** Just enough of the Web Audio API for the mouth to build its chain. */
 function fakeAudio() {
   const param = () => ({ value: 0 });
@@ -44,9 +49,10 @@ function fakeAudio() {
     destination = node();
     createBiquadFilter = node; createDynamicsCompressor = node; createGain = node; createDelay = node;
     createConvolver = node; createAnalyser = node;
-    createBuffer = (_c: number, len: number) => ({ getChannelData: () => new Float32Array(len) });
+    createBuffer = (c: number, len: number, rate = 8000) => fakeBuffer(c, len, rate);
+    createBufferSource = () => ({ ...node(), start: () => {}, stop: () => {}, onended: null });
     resume = async () => {};
-    decodeAudioData = async () => ({ duration: 1 });
+    decodeAudioData = async () => fakeBuffer(1, 8000, 8000, 0.5);
   }
   (globalThis as Record<string, unknown>).AudioContext = Ctx;
   (globalThis as Record<string, unknown>).window = globalThis;
@@ -76,4 +82,53 @@ test("stopping (the user talks over JARVIS) drops everything still queued", asyn
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(said, []);
   assert.equal(mouth.busy, false);
+});
+
+test("text that arrives while JARVIS's first sentence is being voiced is read as one passage, not word by word", async () => {
+  fakeAudio();
+  const asked: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const mouth = new NeuralMouth(async (text) => {
+    asked.push(text);
+    if (asked.length === 1) await gate;
+    return new ArrayBuffer(8);
+  }, { onStart() {}, onIdle() {}, fallback() {} });
+  mouth.say("صباح الخير.", true);
+  mouth.say("كله تمام وجاهز.", true);
+  mouth.say("قولي محتاج إيه؟", true);
+  assert.deepEqual(asked, ["صباح الخير."], "only the first sentence is sent at once");
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(asked, ["صباح الخير.", "كله تمام وجاهز. قولي محتاج إيه؟"]);
+});
+
+test("English and Arabic are never joined (each language has its own voice)", async () => {
+  fakeAudio();
+  const asked: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const mouth = new NeuralMouth(async (text, lang) => {
+    asked.push(`${lang}:${text}`);
+    if (asked.length === 1) await gate;
+    return new ArrayBuffer(8);
+  }, { onStart() {}, onIdle() {}, fallback() {} });
+  mouth.say("One.", false);
+  mouth.say("اتنين.", true);
+  mouth.say("Three.", false);
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(asked, ["en:One.", "ar:اتنين.", "en:Three."]);
+});
+
+test("the silence the voice service adds around each piece is trimmed, keeping a little air", () => {
+  const rate = 1000;
+  const buf = fakeBuffer(1, 1000, rate);
+  buf.getChannelData(0).fill(0.3, 400, 600); // speech in the middle of padding
+  const ctx = { createBuffer: (c: number, len: number, r: number) => fakeBuffer(c, len, r) } as unknown as BaseAudioContext;
+  const out = trimSilence(ctx, buf as unknown as AudioBuffer);
+  assert.equal(out.length, 20 + 200 + 60, "20 ms before, the speech, 60 ms after");
+  assert.ok(Math.abs(out.getChannelData(0)[20] - 0.3) < 1e-6, "speech starts right after the kept lead-in");
+  const silent = fakeBuffer(1, 100, rate);
+  assert.equal(trimSilence(ctx, silent as unknown as AudioBuffer), silent, "pure silence is left alone");
 });

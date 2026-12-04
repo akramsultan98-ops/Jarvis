@@ -9,7 +9,7 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
 export const JARVIS_VOICE = {
   en: { name: "en-GB-RyanNeural", locale: "en-GB", pitch: "-6%", rate: "+2%" },
-  ar: { name: "ar-EG-ShakirNeural", locale: "ar-EG", pitch: "-4%", rate: "+0%" },
+  ar: { name: "ar-EG-ShakirNeural", locale: "ar-EG", pitch: "-2%", rate: "+5%" },
 } as const;
 
 export type TtsLang = keyof typeof JARVIS_VOICE;

@@ -1,8 +1,10 @@
 "use client";
 
 /**
- * JARVIS's voice in the page: pieces of the answer are synthesised on the server (Microsoft neural voices) as
- * soon as they are ready — several at once — and played strictly in order, back to back with no gap. The
+ * JARVIS's voice in the page. The first sentence of an answer is synthesised on the server (Microsoft neural
+ * voices) as soon as it is ready; everything that arrives while it is being synthesised is joined into ONE
+ * piece, so the voice reads whole passages with natural intonation instead of restarting every few words.
+ * Each piece is trimmed of the silence the service adds and followed by a short, even sentence pause. The
  * sound goes through a small studio chain (warmth, presence, gentle compression, a faint doubled "system"
  * shimmer and a short room) for the calm, slightly processed tone of the film's AI.
  * If the voice service fails, the piece is handed back so the browser's own voice can say it.
@@ -22,6 +24,9 @@ export class NeuralMouth {
   private analyser: AnalyserNode | null = null;
   private data: Uint8Array<ArrayBuffer> | null = null;
   private queue: Piece[] = [];
+  /** Text not sent for synthesis yet: it is joined into one piece while the previous piece is synthesising. */
+  private waiting: { text: string; ar: boolean }[] = [];
+  private inFlight = 0;
   private playing: AudioBufferSourceNode[] = [];
   private pumping = false;
   private generation = 0;
@@ -42,7 +47,7 @@ export class NeuralMouth {
   }
 
   get busy(): boolean {
-    return this.queue.length > 0 || this.playing.length > 0;
+    return this.queue.length > 0 || this.playing.length > 0 || this.waiting.length > 0 || this.inFlight > 0;
   }
 
   /** Must run inside a click (browsers only allow audio after a user gesture). */
@@ -60,23 +65,47 @@ export class NeuralMouth {
     return Math.min(1, Math.sqrt(sum / this.data.length) * 4);
   }
 
-  /** Queue a piece; its audio is requested immediately so it is ready by the time the previous one ends. */
+  /** Queue text to say. Text of the same language that arrives while a piece is synthesising joins one piece. */
   say(text: string, ar: boolean) {
     if (!this.ctx) this.build();
+    const last = this.waiting[this.waiting.length - 1];
+    if (last && last.ar === ar) last.text = `${last.text} ${text}`;
+    else this.waiting.push({ text, ar });
+    this.dispatch();
+  }
+
+  /** Send the waiting text for synthesis, unless a piece is still being synthesised (then it keeps growing). */
+  private dispatch() {
+    if (this.inFlight > 0 || !this.waiting.length) return;
     const gen = this.generation;
-    const audio = this.fetchAudio(text, ar ? "ar" : "en", this.rate)
-      .then((buf) => (gen === this.generation && this.ctx ? this.ctx.decodeAudioData(buf) : null))
-      .catch(() => {
-        this.downUntil = Date.now() + 60_000;
-        return null;
-      });
-    this.queue.push({ text, ar, audio });
+    for (const w of this.waiting.splice(0)) {
+      if (!this.available) {
+        this.queue.push({ ...w, audio: Promise.resolve(null) });
+        continue;
+      }
+      this.inFlight++;
+      const audio = this.fetchAudio(w.text, w.ar ? "ar" : "en", this.rate)
+        .then((buf) => (gen === this.generation && this.ctx ? this.ctx.decodeAudioData(buf) : null))
+        .then((b) => (b && this.ctx ? trimSilence(this.ctx, b) : null))
+        .catch(() => {
+          this.downUntil = Date.now() + 60_000;
+          return null;
+        })
+        .finally(() => {
+          if (gen !== this.generation) return;
+          this.inFlight--;
+          this.dispatch();
+        });
+      this.queue.push({ ...w, audio });
+    }
     if (!this.pumping) void this.pump();
   }
 
   stop() {
     this.generation++;
     this.queue = [];
+    this.waiting = [];
+    this.inFlight = 0;
     for (const s of this.playing) {
       try {
         s.stop();
@@ -103,7 +132,8 @@ export class NeuralMouth {
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.connect(this.input);
-      const startAt = Math.max(this.ctx.currentTime + 0.02, this.endsAt);
+      // an even, natural pause between pieces (the service's own silence was trimmed off)
+      const startAt = Math.max(this.ctx.currentTime + 0.02, this.endsAt ? this.endsAt + PIECE_GAP : 0);
       if (!this.playing.length) this.ev.onStart();
       src.start(startAt);
       this.endsAt = startAt + buf.duration;
@@ -149,14 +179,14 @@ export class NeuralMouth {
     dbl.delayTime.value = 0.011;
     const dblTone = eq("bandpass", 2400, 0, 0.7);
     const dblGain = ctx.createGain();
-    dblGain.gain.value = 0.16;
+    dblGain.gain.value = 0.07;
     comp.connect(dbl).connect(dblTone).connect(dblGain).connect(out);
 
     // small room so it doesn't sound like it's inside your head
     const room = ctx.createConvolver();
     room.buffer = impulse(ctx, 0.45, 3.2);
     const roomGain = ctx.createGain();
-    roomGain.gain.value = 0.12;
+    roomGain.gain.value = 0.08;
     comp.connect(room).connect(roomGain).connect(out);
 
     this.analyser = ctx.createAnalyser();
@@ -166,6 +196,28 @@ export class NeuralMouth {
     out.connect(ctx.destination);
     this.input = chain[0];
   }
+}
+
+/** Pause between two pieces, like the pause between two sentences. */
+const PIECE_GAP = 0.14;
+
+/**
+ * The voice service pads every piece with silence at both ends; played back to back that sounds like the
+ * voice keeps stopping. Keeps a few milliseconds around the speech so nothing is clipped.
+ */
+export function trimSilence(ctx: BaseAudioContext, buf: AudioBuffer, threshold = 0.008, lead = 0.02, tail = 0.06): AudioBuffer {
+  const d = buf.getChannelData(0);
+  let s = 0;
+  while (s < d.length && Math.abs(d[s]) < threshold) s++;
+  let e = d.length - 1;
+  while (e > s && Math.abs(d[e]) < threshold) e--;
+  if (s >= e) return buf;
+  const from = Math.max(0, s - Math.round(lead * buf.sampleRate));
+  const to = Math.min(d.length, e + 1 + Math.round(tail * buf.sampleRate));
+  if (from === 0 && to === d.length) return buf;
+  const out = ctx.createBuffer(buf.numberOfChannels, to - from, buf.sampleRate);
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) out.getChannelData(ch).set(buf.getChannelData(ch).subarray(from, to));
+  return out;
 }
 
 /** A short, smooth room reverb tail (decaying noise), generated so no audio file is needed. */

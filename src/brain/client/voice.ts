@@ -62,7 +62,7 @@ export class VoiceIO {
   rate = 1.05;
   private keepAlive = 0;
   /** Collects what the user says until they actually stop talking. */
-  private utterance = new Endpointer();
+  private utterance = new Endpointer(1700);
   private endTimer = 0;
 
   private ev: VoiceEvents;
@@ -239,7 +239,9 @@ export class VoiceIO {
     if (this.muted) return;
     this.answering = true;
     this.speakBuf += delta;
-    const { chunks, rest } = takeSpeakable(this.speakBuf, false, { first: !this.answerSpoke });
+    // JARVIS's own voice reads whole sentences (a clause on its own sounds broken); the browser voice starts on the first clause.
+    const neural = this.useNeural && Boolean(this.neural?.available);
+    const { chunks, rest } = takeSpeakable(this.speakBuf, false, neural ? { minChars: 20 } : { first: !this.answerSpoke });
     this.speakBuf = rest;
     chunks.forEach((c) => this.enqueue(c));
   }
