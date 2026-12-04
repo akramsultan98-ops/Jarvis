@@ -208,7 +208,8 @@ test("style: the next reply is told to open differently, and to match the user's
   assert.match(styleNote("ok"), /brief/);
   assert.match(styleNote("هههههه حلو قوي"), /humour/);
   assert.match(styleNote("I need the venue contract ASAP, the client is waiting"), /calm, direct/);
-  assert.equal(styleNote("Could you tell me what is on my calendar for the rest of the week please"), "");
+  // an ordinary request gets only the standing "keep it short and spoken" note
+  assert.match(styleNote("Could you tell me what is on my calendar for the rest of the week please"), /^Keep it to at most three short spoken sentences[^]*conversation, not a briefing\.$/);
   assert.match(contextPrompt(loadConfig({}), "(none)", "ezayak ya jarvis, 3amel eh?", "Right, here's the thing."), /Egyptian[\s\S]*open this one differently/);
 });
 

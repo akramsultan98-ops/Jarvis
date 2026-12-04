@@ -539,7 +539,7 @@ export type ExecTurn = "chat" | "act" | "reply";
  * Spoken replies are short, so the token cap is low (a cap also stops a rambling free model early).
  */
 export const EXEC_SETTINGS: Record<ExecTurn, { temperature: number; max_tokens: number; tools: boolean }> = {
-  chat: { temperature: 0.8, max_tokens: 350, tools: false },
+  chat: { temperature: 0.8, max_tokens: 220, tools: false },
   act: { temperature: 0.35, max_tokens: 1500, tools: true },
   reply: { temperature: 0.6, max_tokens: 1500, tools: true },
 };

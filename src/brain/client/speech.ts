@@ -201,3 +201,52 @@ export function languageInstruction(text: string): string {
     ? `The user's latest message is in Arabic. Reply in ${how}, in Arabic script, naturally and briefly.`
     : `The user's latest message is Egyptian Arabic written in Latin letters (Franco). Reply in Egyptian Arabic using Arabic script — ${how}. Not in English and not in Franco.`;
 }
+
+/**
+ * Decides when the user has finished talking. Browser recognition marks a phrase "final" at every short
+ * pause, so sending each final phrase cut the user off mid-sentence. Final phrases are collected instead,
+ * and the whole utterance is released only after a real pause with no new speech.
+ */
+export class Endpointer {
+  private text = "";
+  private due = 0;
+  private silenceMs: number;
+  constructor(silenceMs = 1400) {
+    this.silenceMs = silenceMs;
+  }
+
+  get pending(): boolean {
+    return this.text.length > 0;
+  }
+
+  /** What has been collected so far (shown as a live caption). */
+  get current(): string {
+    return this.text;
+  }
+
+  /** A finished phrase was recognised. */
+  final(phrase: string, now: number) {
+    const p = phrase.trim();
+    if (!p) return;
+    this.text = this.text ? `${this.text} ${p}` : p;
+    // A question usually means they are done; still wait a little in case they go on.
+    this.due = now + (/[?؟]$/.test(p) ? Math.round(this.silenceMs * 0.7) : this.silenceMs);
+  }
+
+  /** The user is still talking (interim words arrived): keep waiting. */
+  heard(now: number) {
+    if (this.text) this.due = Math.max(this.due, now + this.silenceMs);
+  }
+
+  /** The complete utterance once the pause is long enough, otherwise null. */
+  take(now: number): string | null {
+    if (!this.text || now < this.due) return null;
+    const t = this.text;
+    this.text = "";
+    return t;
+  }
+
+  clear() {
+    this.text = "";
+  }
+}

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrainEvent, BrainKind, BrainStatus, ChatTurn, ConnectorInfo, CoreState, Stage } from "@/brain/types";
 import { createSSEParser } from "@/brain/client/sse";
 import { VoiceIO, speechSupported, type VoiceLang } from "@/brain/client/voice";
-import { isMaleVoice, isNaturalVoice, pickBestVoice, rankVoices } from "@/brain/client/speech";
+import { detectLanguage, isMaleVoice, isNaturalVoice, pickBestVoice, rankVoices } from "@/brain/client/speech";
 import { nextReveal } from "@/brain/client/reveal";
 import type { LabelPos, NeuralCore } from "@/brain/client/orb";
 import BinaryRain from "./BinaryRain";
@@ -141,7 +141,7 @@ export default function BrainApp() {
   const [input, setInput] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const [mode, setMode] = useState<"wake" | "open">("wake");
-  const [lang, setLang] = useState<VoiceLang>("en-US");
+  const [lang, setLang] = useState<VoiceLang>("ar-EG");
   const [muted, setMuted] = useState(false);
   const [brain, setBrain] = useState<"auto" | "claude" | "hermes">("auto");
   const brainRef = useRef(brain);
@@ -196,11 +196,12 @@ export default function BrainApp() {
   // ── boot: WebGL core + status + boot log ────────────────────────────────
   useEffect(() => {
     try {
-      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean; brain?: "auto" | "claude" | "hermes"; voice?: { en: string | null; ar: string | null; rate: number } };
+      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { v?: number; mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean; brain?: "auto" | "claude" | "hermes"; voice?: { en: string | null; ar: string | null; rate: number } };
       if (p.brain) setBrain(p.brain);
       if (p.voice) setVoicePrefs(p.voice);
       if (p.mode) setMode(p.mode);
-      if (p.lang) setLang(p.lang);
+      // v2: the microphone defaults to Egyptian Arabic; older saved settings had English by default.
+      if (p.lang && p.v === 2) setLang(p.lang);
       if (p.muted) setMuted(true);
     } catch {
       /* ignore */
@@ -287,7 +288,7 @@ export default function BrainApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => store.set(PREF_STORE, JSON.stringify({ mode, lang, muted, brain, voice: voicePrefs })), [mode, lang, muted, brain, voicePrefs]);
+  useEffect(() => store.set(PREF_STORE, JSON.stringify({ v: 2, mode, lang, muted, brain, voice: voicePrefs })), [mode, lang, muted, brain, voicePrefs]);
 
   // Voice choices on this device, best (natural, male) first; applied to the live voice whenever they change.
   useEffect(() => {
@@ -379,6 +380,9 @@ export default function BrainApp() {
     async (text: string) => {
       const q = text.trim();
       if (!q) return;
+      // The microphone listens in the language you last used (typed English → English, Arabic or Franco → Arabic).
+      const said = detectLanguage(q);
+      setLang((l) => (said === "en" ? (l.startsWith("en") ? l : "en-US") : "ar-EG"));
       abortRef.current?.abort();
       voiceRef.current?.cancelSpeech();
       const ac = new AbortController();
@@ -862,8 +866,8 @@ export default function BrainApp() {
             <button type="button" onClick={() => setMode((m) => (m === "wake" ? "open" : "wake"))} title="Wake word: only respond to “Jarvis…”. Conversation: respond to everything.">
               {mode === "wake" ? "Wake word" : "Conversation"}
             </button>
-            <button type="button" onClick={() => setLang((l) => (l === "en-US" ? "ar-EG" : "en-US"))} title="Voice language">
-              {lang === "en-US" ? "EN" : "عربي"}
+            <button type="button" onClick={() => setLang((l) => (l === "en-US" ? "ar-EG" : "en-US"))} title="The language you speak to JARVIS (the microphone listens for this language)">
+              🎙 {lang.startsWith("en") ? "EN" : "عربي"}
             </button>
             <button type="button" className={muted ? "is-off" : ""} onClick={() => setMuted((m) => !m)} title="Voice replies (M)">
               {muted ? "Muted" : "Voice"}

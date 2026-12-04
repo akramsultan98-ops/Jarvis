@@ -1,6 +1,6 @@
 "use client";
 
-import { extractCommand, isArabic, pickBestVoice, takeSpeakable } from "./speech.ts";
+import { Endpointer, extractCommand, isArabic, pickBestVoice, takeSpeakable } from "./speech.ts";
 
 /**
  * Two-way voice for JARVIS in the browser:
@@ -60,6 +60,9 @@ export class VoiceIO {
   /** Speaking speed multiplier (0.8–1.3). */
   rate = 1.05;
   private keepAlive = 0;
+  /** Collects what the user says until they actually stop talking. */
+  private utterance = new Endpointer();
+  private endTimer = 0;
 
   private ev: VoiceEvents;
 
@@ -92,6 +95,8 @@ export class VoiceIO {
 
   stop(): void {
     this.wantListening = false;
+    this.utterance.clear();
+    window.clearInterval(this.endTimer);
     this.rec?.abort();
     this.rec = null;
     this.micStream?.getTracks().forEach((t) => t.stop());
@@ -146,6 +151,7 @@ export class VoiceIO {
         const text = r[0].transcript;
         if (!r.isFinal) {
           interim += text;
+          if (text.trim()) this.utterance.heard(Date.now());
           // Barge-in on the wake word as soon as it is heard, without waiting for the phrase to end.
           if (this.speaking && /\bjarvis\b|جارفيس/i.test(text)) {
             this.cancelSpeech();
@@ -153,21 +159,23 @@ export class VoiceIO {
           }
           continue;
         }
-        const cmd = extractCommand(text, this.mode, { followUp: Date.now() < this.followUntil, speaking: this.speaking });
+        // Once they have started a command, the rest of the sentence belongs to it (no wake word needed).
+        const continuing = this.utterance.pending;
+        const cmd = extractCommand(text, this.mode, { followUp: continuing || Date.now() < this.followUntil, speaking: this.speaking && !continuing });
         if (cmd === null) continue;
         if (this.speaking) {
           this.cancelSpeech();
           this.ev.onBargeIn();
         }
-        if (cmd === "") {
+        if (cmd === "" && !continuing) {
           this.openFollowUp();
           this.ev.onWake();
-        } else {
-          this.followUntil = 0;
-          this.ev.onCommand(cmd);
+        } else if (cmd) {
+          this.utterance.final(cmd, Date.now());
+          this.waitForPause();
         }
       }
-      this.ev.onInterim(interim);
+      this.ev.onInterim(this.utterance.pending ? `${this.pendingText()} ${interim}`.trim() : interim);
     };
     rec.onerror = (e) => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
@@ -186,6 +194,23 @@ export class VoiceIO {
     } catch {
       /* already started */
     }
+  }
+
+  /** Send the collected words once the user has paused for real. */
+  private waitForPause() {
+    window.clearInterval(this.endTimer);
+    this.endTimer = window.setInterval(() => {
+      const cmd = this.utterance.take(Date.now());
+      if (cmd === null) return;
+      window.clearInterval(this.endTimer);
+      this.followUntil = 0;
+      this.ev.onInterim("");
+      this.ev.onCommand(cmd);
+    }, 150);
+  }
+
+  private pendingText(): string {
+    return this.utterance.current;
   }
 
   // ── mouth ────────────────────────────────────────────────────────────────

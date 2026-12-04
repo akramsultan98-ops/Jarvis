@@ -81,7 +81,7 @@ export function openerOf(text: string): string {
  * energy (brief → brief, playful → light, stressed → calm and direct).
  */
 export function styleNote(lastUser: string, lastAssistant = ""): string {
-  const notes: string[] = [];
+  const notes: string[] = ["Keep it to at most three short spoken sentences (about 40 words) unless they asked for detail, a list or an explanation — this is a conversation, not a briefing."];
   const opener = openerOf(lastAssistant);
   if (opener) notes.push(`Your previous reply opened with "${opener}" — open this one differently (or simply answer straight away).`);
   const t = lastUser.trim();
