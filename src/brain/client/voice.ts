@@ -1,6 +1,7 @@
 "use client";
 
 import { Endpointer, extractCommand, isArabic, pickBestVoice, takeSpeakable } from "./speech.ts";
+import { NeuralMouth, type FetchAudio } from "./neuralVoice.ts";
 
 /**
  * Two-way voice for JARVIS in the browser:
@@ -65,9 +66,19 @@ export class VoiceIO {
   private endTimer = 0;
 
   private ev: VoiceEvents;
+  /** JARVIS's own voice (server-synthesised neural voice + studio chain); the browser voice is the fallback. */
+  private neural: NeuralMouth | null = null;
+  /** Use JARVIS's own voice when it is reachable. */
+  useNeural = true;
 
-  constructor(ev: VoiceEvents) {
+  constructor(ev: VoiceEvents, opts: { fetchAudio?: FetchAudio } = {}) {
     this.ev = ev;
+    if (opts.fetchAudio)
+      this.neural = new NeuralMouth(opts.fetchAudio, {
+        onStart: () => {},
+        onIdle: () => this.mouthIdle(),
+        fallback: (text) => this.enqueueBrowser(text),
+      });
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       const pick = () => (this.voices = this.pickVoices());
       pick();
@@ -77,6 +88,7 @@ export class VoiceIO {
 
   /** Must be called from a user gesture (click) — browsers require it for the microphone and audio. */
   async start(): Promise<void> {
+    this.neural?.unlock();
     try {
       this.micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       this.audioCtx = new AudioContext();
@@ -116,6 +128,7 @@ export class VoiceIO {
 
   /** 0..1 — microphone loudness while listening, synthetic envelope while speaking. */
   level(): number {
+    if (this.speaking && this.neural?.busy) return this.neural.level();
     if (this.speaking) {
       this.speakLevel += (0.35 + Math.random() * 0.55 - this.speakLevel) * 0.25;
       return this.speakLevel;
@@ -248,7 +261,7 @@ export class VoiceIO {
     this.speakBuf = "";
     chunks.forEach((c) => this.enqueue(c));
     this.answerSpoke = false;
-    if (!this.live.length) this.finished();
+    if (!this.live.length && !this.neural?.busy) this.finished();
   }
 
   cancelSpeech() {
@@ -257,6 +270,7 @@ export class VoiceIO {
     this.answering = false;
     this.answerSpoke = false;
     window.clearTimeout(this.idleTimer);
+    this.neural?.stop();
     if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
     window.clearInterval(this.keepAlive);
     if (this.speaking) {
@@ -279,6 +293,29 @@ export class VoiceIO {
   private stalled = 0;
 
   private enqueue(text: string, partOfAnswer = true) {
+    if (partOfAnswer) this.answerSpoke = true;
+    if (this.useNeural && this.neural?.available) {
+      window.clearTimeout(this.idleTimer);
+      this.neural.rate = this.rate;
+      this.neural.say(text, isArabic(text));
+      if (!this.speaking) {
+        this.speaking = true;
+        this.ev.onSpeaking(true);
+      }
+      return;
+    }
+    this.enqueueBrowser(text);
+  }
+
+  /** JARVIS's own voice has said everything queued so far. */
+  private mouthIdle() {
+    if (this.live.length) return; // a fallback piece is still being read by the browser
+    if (this.answering) this.idleTimer = window.setTimeout(() => !this.live.length && !this.neural?.busy && this.finished(), 1200);
+    else this.finished();
+  }
+
+  /** The browser's own speech synthesis (fallback voice). */
+  private enqueueBrowser(text: string) {
     if (!("speechSynthesis" in window)) return;
     if (!this.voices.en && !this.voices.ar) this.voices = this.pickVoices();
     // Each piece gets the voice of its own language: English read by an Arabic voice sounds broken.
@@ -294,7 +331,6 @@ export class VoiceIO {
     u.onend = () => this.utteranceDone(u);
     u.onerror = () => this.utteranceDone(u);
     this.live.push(u);
-    if (partOfAnswer) this.answerSpoke = true;
     window.clearTimeout(this.idleTimer);
     if (!this.speaking) {
       this.speaking = true;
@@ -310,7 +346,7 @@ export class VoiceIO {
     const i = this.live.indexOf(u);
     if (i < 0) return; // cancelled
     this.live.splice(i, 1);
-    if (this.live.length) return;
+    if (this.live.length || this.neural?.busy) return;
     // The answer may still be streaming: stay "speaking" through a short pause instead of flickering.
     if (this.answering) this.idleTimer = window.setTimeout(() => !this.live.length && this.finished(), 1200);
     else this.finished();

@@ -43,7 +43,7 @@ npm.cmd run dev
 | `Esc` | وقّف الكلام أو الرد |
 | `/` | اكتب أمر |
 | `M` | كتم الصوت |
-| ⚙ | اختيار الصوت والسرعة |
+| ⚙ | اختيار الصوت والسرعة. **Voice engine**: «JARVIS voice» (صوت Ryan بالإنجليزي وشاكر بالمصري، مع معالجة استوديو) أو أصوات المتصفح |
 
 ## المميزات وإعداد كل واحدة
 
@@ -96,7 +96,7 @@ npm.cmd run dev
 | `Outlook sign-in in n8n expired` | في n8n: **Credentials** ثم **Microsoft Outlook account** ثم **Reconnect** |
 | `calendar access denied` | ضيف **Calendars.Read** في Azure، واعمل **Reconnect** |
 | `npm.ps1 cannot be loaded` | استخدم `npm.cmd` بدل `npm` |
-| صوت JARVIS آلي | افتحه في **Edge**، واختار صوت من ⚙ |
+| صوت JARVIS آلي | اتأكد إن ⚙ → Voice engine = **JARVIS voice**. لو خدمة الصوت وقعت بيرجع لوحده لصوت المتصفح دقيقة وبعدين يجرب تاني (الخدمة مجانية ومش رسمية من Microsoft) |
 | الرد بطيء | `npm.cmd run latency` وابعت النتيجة |
 
 ## الأمان

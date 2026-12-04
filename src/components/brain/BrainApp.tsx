@@ -158,7 +158,7 @@ export default function BrainApp() {
   const [memory, setMemory] = useState<{ items: Array<{ id: string; kind: string; text: string }>; tasks: Array<{ id: string; text: string; done: boolean }> } | null>(null);
   const [glFailed, setGlFailed] = useState(false);
   const [voiceOk, setVoiceOk] = useState(true);
-  const [voicePrefs, setVoicePrefs] = useState<{ en: string | null; ar: string | null; rate: number }>({ en: null, ar: null, rate: 1.05 });
+  const [voicePrefs, setVoicePrefs] = useState<{ en: string | null; ar: string | null; rate: number; jarvis?: boolean }>({ en: null, ar: null, rate: 1.05, jarvis: true });
   const [voiceList, setVoiceList] = useState<{ en: string[]; ar: string[] }>({ en: [], ar: [] });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [attention, setAttention] = useState<AttentionView | null>(null);
@@ -196,7 +196,7 @@ export default function BrainApp() {
   // ── boot: WebGL core + status + boot log ────────────────────────────────
   useEffect(() => {
     try {
-      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { v?: number; mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean; brain?: "auto" | "claude" | "hermes"; voice?: { en: string | null; ar: string | null; rate: number } };
+      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { v?: number; mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean; brain?: "auto" | "claude" | "hermes"; voice?: { en: string | null; ar: string | null; rate: number; jarvis?: boolean } };
       if (p.brain) setBrain(p.brain);
       if (p.voice) setVoicePrefs(p.voice);
       if (p.mode) setMode(p.mode);
@@ -305,6 +305,7 @@ export default function BrainApp() {
     const v = voiceRef.current;
     if (!v) return;
     v.rate = voicePrefs.rate;
+    v.useNeural = voicePrefs.jarvis !== false;
     v.setVoice("en", voicePrefs.en);
     v.setVoice("ar", voicePrefs.ar);
   }, [voicePrefs]);
@@ -495,10 +496,17 @@ export default function BrainApp() {
       onListening: setListening,
       onSpeaking: setSpeaking,
       onError: flash,
+    }, {
+      // JARVIS's own voice, synthesised by this server; any failure falls back to the browser voice.
+      fetchAudio: async (text, l, rate) => {
+        const res = await fetch("/api/brain/tts", { method: "POST", headers: headers(), body: JSON.stringify({ text, lang: l, rate }) });
+        if (!res.ok) throw new Error(`voice ${res.status}`);
+        return res.arrayBuffer();
+      },
     });
     voiceRef.current = v;
     return v;
-  }, [flash]);
+  }, [flash, headers]);
 
   useEffect(() => {
     const v = voiceRef.current;
@@ -515,6 +523,7 @@ export default function BrainApp() {
     v.muted = muted;
     v.lang = lang;
     v.rate = voicePrefs.rate;
+    v.useNeural = voicePrefs.jarvis !== false;
     v.setVoice("en", voicePrefs.en);
     v.setVoice("ar", voicePrefs.ar);
     setPhase("live");
@@ -879,6 +888,13 @@ export default function BrainApp() {
           {settingsOpen && (
             <div className="jv-settings" role="dialog" aria-label="Voice settings">
               <div className="jv-panel-title">Voice</div>
+              <label>
+                <span>Voice engine</span>
+                <select value={voicePrefs.jarvis === false ? "browser" : "jarvis"} onChange={(e) => setVoicePrefs((p) => ({ ...p, jarvis: e.target.value === "jarvis" }))}>
+                  <option value="jarvis">JARVIS voice (Ryan / Shakir, studio tone)</option>
+                  <option value="browser">Browser voices (pick below)</option>
+                </select>
+              </label>
               {(["en", "ar"] as const).map((l) => (
                 <label key={l}>
                   <span>{l === "en" ? "English voice" : "Arabic voice"}</span>
