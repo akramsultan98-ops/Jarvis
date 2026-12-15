@@ -5,7 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrainEvent, BrainKind, BrainStatus, ChatTurn, ConnectorInfo, CoreState, Stage } from "@/brain/types";
 import { createSSEParser } from "@/brain/client/sse";
 import { VoiceIO, speechSupported, type VoiceLang } from "@/brain/client/voice";
-import { detectLanguage, isMaleVoice, isNaturalVoice, pickBestVoice, rankVoices } from "@/brain/client/speech";
+import { isMaleVoice, isNaturalVoice, pickBestVoice, rankVoices } from "@/brain/client/speech";
+import { DEFAULT_LANG, DEFAULT_VOICE, loadPrefs, nextListenLang, savePrefs, type VoicePrefs } from "@/brain/client/prefs";
+import { greeting } from "@/brain/client/greeting";
 import { nextReveal } from "@/brain/client/reveal";
 import type { LabelPos, NeuralCore } from "@/brain/client/orb";
 import BinaryRain from "./BinaryRain";
@@ -75,19 +77,6 @@ const store = {
 /** "MonomythDevelopment/hermes-4.3-36b-tools:latest" → "hermes-4.3-36b-tools" */
 const shortName = (m: string) => m.split("/").pop()!.replace(/:latest$/, "");
 
-export function greeting(lang: VoiceLang, demo: boolean, user?: { name: string | null; nameAr: string | null } | null, rand: () => number = Math.random) {
-  const h = Number(new Date().toLocaleString("en-GB", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }));
-  const pick = (xs: string[]) => xs[Math.min(xs.length - 1, Math.floor(rand() * xs.length))];
-  if (lang.startsWith("ar")) {
-    const name = user?.nameAr ?? user?.name;
-    const hello = `${h < 12 ? "صباح الخير" : "مساء الخير"}${name ? ` يا ${name}` : ""}.`;
-    return demo ? `${hello} شغال في وضع التجربة دلوقتي.` : `${hello} ${pick(["كله تمام وجاهز. قولي محتاج إيه؟", "أنا معاك. نبدأ بإيه؟", "كله شغال. إيه الأخبار؟"])}`;
-  }
-  const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-  const hello = `${part}${user?.name ? `, ${user.name}` : ""}.`;
-  return demo ? `${hello} I'm running in demo mode for now.` : `${hello} ${pick(["Everything's up and running. What can I do for you?", "I'm all yours. Where do we start?", "All systems are up. What's on your mind?"])}`;
-}
-
 /** Streams assistant text at a steady reading pace instead of in bursts (see reveal.ts). */
 function SmoothText({ text, live, onGrow }: { text: string; live: boolean; onGrow?: () => void }) {
   const [shown, setShown] = useState(() => (live ? 0 : text.length));
@@ -141,7 +130,7 @@ export default function BrainApp() {
   const [input, setInput] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const [mode, setMode] = useState<"wake" | "open">("wake");
-  const [lang, setLang] = useState<VoiceLang>("ar-EG");
+  const [lang, setLang] = useState<VoiceLang>(DEFAULT_LANG);
   const [muted, setMuted] = useState(false);
   const [brain, setBrain] = useState<"auto" | "claude" | "hermes">("auto");
   const brainRef = useRef(brain);
@@ -158,7 +147,7 @@ export default function BrainApp() {
   const [memory, setMemory] = useState<{ items: Array<{ id: string; kind: string; text: string }>; tasks: Array<{ id: string; text: string; done: boolean }> } | null>(null);
   const [glFailed, setGlFailed] = useState(false);
   const [voiceOk, setVoiceOk] = useState(true);
-  const [voicePrefs, setVoicePrefs] = useState<{ en: string | null; ar: string | null; rate: number; jarvis?: boolean }>({ en: null, ar: null, rate: 1.05, jarvis: true });
+  const [voicePrefs, setVoicePrefs] = useState<VoicePrefs>(DEFAULT_VOICE);
   const [voiceList, setVoiceList] = useState<{ en: string[]; ar: string[] }>({ en: [], ar: [] });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [attention, setAttention] = useState<AttentionView | null>(null);
@@ -195,17 +184,13 @@ export default function BrainApp() {
 
   // ── boot: WebGL core + status + boot log ────────────────────────────────
   useEffect(() => {
-    try {
-      const p = JSON.parse(store.get(PREF_STORE) ?? "{}") as { v?: number; mode?: "wake" | "open"; lang?: VoiceLang; muted?: boolean; brain?: "auto" | "claude" | "hermes"; voice?: { en: string | null; ar: string | null; rate: number; jarvis?: boolean } };
-      if (p.brain) setBrain(p.brain);
-      if (p.voice) setVoicePrefs(p.voice);
-      if (p.mode) setMode(p.mode);
-      // v2: the microphone defaults to Egyptian Arabic; older saved settings had English by default.
-      if (p.lang && p.v === 2) setLang(p.lang);
-      if (p.muted) setMuted(true);
-    } catch {
-      /* ignore */
-    }
+    // v3 settings: English and the JARVIS voice by default; older saved settings don't override them (see prefs.ts).
+    const p = loadPrefs(store.get(PREF_STORE));
+    setBrain(p.brain);
+    setVoicePrefs(p.voice);
+    setMode(p.mode);
+    setLang(p.lang);
+    setMuted(p.muted);
     setVoiceOk(speechSupported());
     let core: NeuralCore | null = null;
     let cancelled = false;
@@ -288,7 +273,7 @@ export default function BrainApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => store.set(PREF_STORE, JSON.stringify({ v: 2, mode, lang, muted, brain, voice: voicePrefs })), [mode, lang, muted, brain, voicePrefs]);
+  useEffect(() => store.set(PREF_STORE, savePrefs({ mode, lang, muted, brain, voice: voicePrefs })), [mode, lang, muted, brain, voicePrefs]);
 
   // Voice choices on this device, best (natural, male) first; applied to the live voice whenever they change.
   useEffect(() => {
@@ -381,9 +366,8 @@ export default function BrainApp() {
     async (text: string) => {
       const q = text.trim();
       if (!q) return;
-      // The microphone listens in the language you last used (typed English → English, Arabic or Franco → Arabic).
-      const said = detectLanguage(q);
-      setLang((l) => (said === "en" ? (l.startsWith("en") ? l : "en-US") : "ar-EG"));
+      // The microphone follows the language you clearly used: Arabic script → Arabic, English → English, otherwise unchanged.
+      setLang((l) => nextListenLang(l, q));
       abortRef.current?.abort();
       voiceRef.current?.cancelSpeech();
       const ac = new AbortController();
