@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrainEvent, BrainKind, BrainStatus, ChatTurn, ConnectorInfo, CoreState, Stage } from "@/brain/types";
 import { createSSEParser } from "@/brain/client/sse";
 import { VoiceIO, speechSupported, type VoiceLang } from "@/brain/client/voice";
-import { isMaleVoice, isNaturalVoice, pickBestVoice, rankVoices } from "@/brain/client/speech";
+import { LANGUAGE_SWITCH_LINE, isMaleVoice, isNaturalVoice, languageCommand, pickBestVoice, rankVoices } from "@/brain/client/speech";
 import { DEFAULT_LANG, DEFAULT_VOICE, loadPrefs, nextListenLang, savePrefs, type VoicePrefs } from "@/brain/client/prefs";
 import { greeting } from "@/brain/client/greeting";
 import { nextReveal } from "@/brain/client/reveal";
@@ -132,6 +132,8 @@ export default function BrainApp() {
   const [mode, setMode] = useState<"wake" | "open">("wake");
   const [lang, setLang] = useState<VoiceLang>(DEFAULT_LANG);
   const [muted, setMuted] = useState(false);
+  /** False until the saved settings are loaded: saving before that would overwrite them with the defaults. */
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [brain, setBrain] = useState<"auto" | "claude" | "hermes">("auto");
   const brainRef = useRef(brain);
   brainRef.current = brain;
@@ -191,6 +193,7 @@ export default function BrainApp() {
     setMode(p.mode);
     setLang(p.lang);
     setMuted(p.muted);
+    setPrefsLoaded(true);
     setVoiceOk(speechSupported());
     let core: NeuralCore | null = null;
     let cancelled = false;
@@ -273,7 +276,11 @@ export default function BrainApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => store.set(PREF_STORE, savePrefs({ mode, lang, muted, brain, voice: voicePrefs })), [mode, lang, muted, brain, voicePrefs]);
+  // Saved only after loading: in development React mounts twice, and saving the first render's defaults made the
+  // second mount read them back, so a reload in `npm run dev` lost every setting.
+  useEffect(() => {
+    if (prefsLoaded) store.set(PREF_STORE, savePrefs({ mode, lang, muted, brain, voice: voicePrefs }));
+  }, [prefsLoaded, mode, lang, muted, brain, voicePrefs]);
 
   // Voice choices on this device, best (natural, male) first; applied to the live voice whenever they change.
   useEffect(() => {
@@ -366,6 +373,30 @@ export default function BrainApp() {
     async (text: string) => {
       const q = text.trim();
       if (!q) return;
+      // "Jarvis, Arabic" / "كلمني عربي" / "Jarvis, English": switch the microphone (and so the voice) here, without the
+      // brain — the English recogniser can't write Arabic, so saying Arabic to it would never switch on its own.
+      const switchTo = languageCommand(q);
+      if (switchTo) {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setBusy(false);
+        setStage(null);
+        setInterim("");
+        setLang(switchTo === "ar" ? "ar-EG" : "en-US");
+        const line = LANGUAGE_SWITCH_LINE[switchTo];
+        setTurns((ts) => [
+          ...ts.filter((t) => !t.pending),
+          { id: uid(), role: "user", text: q, thought: "", tools: [], actions: [] },
+          { id: uid(), role: "assistant", text: line, thought: "", tools: [], actions: [] },
+        ]);
+        const v = voiceRef.current;
+        if (v) {
+          v.cancelSpeech();
+          v.feed(line); // Arabic text is spoken by Shakir, English by Ryan
+          v.flush(true); // then listen for the next request without the wake word
+        }
+        return;
+      }
       // The microphone follows the language you clearly used: Arabic script → Arabic, English → English, otherwise unchanged.
       setLang((l) => nextListenLang(l, q));
       abortRef.current?.abort();

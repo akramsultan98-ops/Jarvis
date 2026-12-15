@@ -110,7 +110,7 @@ export function extractCommand(transcript: string, mode: "wake" | "open", opts: 
   if (opts.speaking) return hasWake ? text.replace(WAKE_STRIP, "").trim() || "" : null;
   if (mode === "open" || opts.followUp) {
     if (hasWake) return text.replace(WAKE_STRIP, "").trim() || text;
-    return looksIntentional(text) ? text : null;
+    return looksIntentional(text) || languageCommand(text) ? text : null; // a bare "English" / "عربي" counts too
   }
   if (!hasWake) return null;
   return text.replace(WAKE_STRIP, "").trim();
@@ -250,3 +250,38 @@ export class Endpointer {
     this.text = "";
   }
 }
+
+/**
+ * "Jarvis, Arabic" / "Arabic please" / "كلمني عربي" → "ar"; "Jarvis, English" / "رجعني انجليزي" → "en"; else null.
+ * The English recogniser can't write Arabic script (it hears "kallimni arabi"), and the Arabic one may write
+ * "English" as "انجلش", so each command is matched in English, Arabic script and Franco. Only a whole utterance
+ * that is just the command counts: "say hello in Arabic" or "translate this to English" are normal requests.
+ */
+export function languageCommand(text: string): "ar" | "en" | null {
+  const t = text
+    .toLowerCase()
+    .replace(/[ً-ْـ]/g, "") // harakat, tatweel
+    .replace(/[إأآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/[.,!?؟،:;"'()…-]+/g, " ")
+    .replace(/\b(?:hey|ok|okay)\s+(?=jarvis|jervis)/g, " ")
+    .replace(/\b(?:jarvis|jervis)\b|جارفيس|جارڤيس|جارفس/g, " ")
+    .replace(/\b(?:please|pls|plz|now|ya)\b|لو سمحت|من فضلك|دلوقتي|^\s*يا\s/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!t) return null;
+  const enVerb = "(?:(?:speak|talk|reply|answer|switch|change|go|come|get|back|use|listen|be)(?: (?:to me in|with me in|me in|back to|back in|to|in|back))? )?(?:(?:in|to) )?";
+  const arVerb = "(?:(?:كلمني|كلمنى|اتكلم|اتكلمي|نتكلم|كلم|رد|ردي|حول|حولني|رجعني|رجع|ارجع|خليك|خلينا|يلا|اسمعني) )?(?:(?:ب|بال|ال|على|علي) ?)?";
+  const fVerb = "(?:(?:kalemni|kallemni|kalimni|kallimni|kalemny|kallimny|etkalem|itkalim|etkallem|rag3ni|raga3ni|ragga3ni|raggaani|7awel|hawel) )?(?:(?:b|bel|bil|bl|el|al) ?)?";
+  const AR = "(?:arabic|arabi|araby|3arabi|3araby|egyptian arabic|masry|masri)";
+  const EN = "(?:english|engelizy|engelizi|englizi|ingilizi|inglizi)";
+  const ARw = "(?:عربي|العربي|مصري|المصري)";
+  const ENw = "(?:انجليزي|انجلش|انجليش|انقليزي|انكليزي|الانجليزي)";
+  const tail = "(?: (?:mode|language|please))?";
+  if (new RegExp(`^${enVerb}${AR}${tail}$`).test(t) || new RegExp(`^${fVerb}${AR}$`).test(t) || new RegExp(`^${arVerb}${ARw}$`).test(t)) return "ar";
+  if (new RegExp(`^${enVerb}${EN}${tail}$`).test(t) || new RegExp(`^${fVerb}${EN}$`).test(t) || new RegExp(`^${arVerb}${ENw}$`).test(t)) return "en";
+  return null;
+}
+
+/** What JARVIS says after switching — short, in the new language, so the matching voice (Shakir or Ryan) says it. */
+export const LANGUAGE_SWITCH_LINE = { ar: "تمام، هكلمك عربي.", en: "Sure, English it is." } as const;
